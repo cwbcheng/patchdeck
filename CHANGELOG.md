@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.3.1](https://github.com/jeremymcs/patchdeck/compare/v1.3.0...v1.3.1) (2026-07-01)
+
+
+### Bug Fixes
+
+* sync tauri release versions ([f190b4f](https://github.com/jeremymcs/patchdeck/commit/f190b4ff590ed074066c054418d9a3d90d92b175))
+* sync Tauri release versions ([d143f3f](https://github.com/jeremymcs/patchdeck/commit/d143f3f430a1c5f04ffc787e248b6471a57dfac9))
+* update release please action ([a55634a](https://github.com/jeremymcs/patchdeck/commit/a55634aac0fe4c343b8f73164b52b9909fb16c69))
+* update Release Please action ([7c520f7](https://github.com/jeremymcs/patchdeck/commit/7c520f76e4cdb74b6fa25ebef090b0a9596c1c22))
+
 ## [1.3.0](https://github.com/jeremymcs/patchdeck/compare/v1.2.0...v1.3.0) (2026-05-28)
 
 
