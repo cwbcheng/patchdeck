@@ -241,17 +241,17 @@ const defaultBabysitterRuntime: BabysitterRuntime = {
 };
 
 const STATUS_MESSAGES = {
-  accepted: "**Accepted** — queued for a code change.",
-  agentRunning: (_agent: CodingAgent) => "**In progress** — applying the accepted fix.",
+  accepted: "**已接受** — 已排队等待代码修改。",
+  agentRunning: (_agent: CodingAgent) => "**进行中** — 正在应用已接受的修复。",
   agentFailed: (_agent: CodingAgent, reason?: string) => reason
-    ? `**Needs attention** — automatic fix failed: ${reason}`
-    : "**Needs attention** — automatic fix failed.",
-  agentCompleted: "**Verifying** — checking the applied changes.",
+    ? `**需要关注** — 自动修复失败：${reason}`
+    : "**需要关注** — 自动修复失败。",
+  agentCompleted: "**验证中** — 正在检查已应用的修改。",
   resolved: (headSha: string) => {
     const shortSha = headSha.trim().slice(0, 7);
     return shortSha
-      ? `**Resolved** — addressed in commit \`${shortSha}\`.`
-      : "**Resolved** — addressed in the latest update.";
+      ? `**已解决** — 已在提交 \`${shortSha}\` 中处理。`
+      : "**已解决** — 已在最新更新中处理。";
   },
 } as const;
 
@@ -634,6 +634,7 @@ function buildCodeOwnerFallbackPrompt(params: {
     "   - Reply directly to the GitHub comment/thread with what was done, or why it was rejected.",
     "   - Resolve the GitHub conversation after replying.",
     "   - If the item is not a resolvable review thread, leave the reply/comment and note that there was no thread to resolve.",
+    "Language: write every GitHub comment, thread reply, and summary in Simplified Chinese.",
     "6. When all valid feedback is handled:",
     "   - Confirm the worktree is clean except for intended changes.",
     "   - Commit changes if any were made.",
@@ -1120,15 +1121,15 @@ function buildFeedbackFollowUpBody(
   const shortSha = headSha.trim() ? headSha.trim().slice(0, 7) : "";
   const rejected = item.decision === "reject";
   const headline = rejected
-    ? "Rejected — no code change made."
+    ? "已拒绝 — 未做代码修改。"
     : shortSha
-      ? `Addressed in commit \`${shortSha}\`.`
-      : "Addressed in the latest update.";
+      ? `已在提交 \`${shortSha}\` 中处理。`
+      : "已在最新更新中处理。";
 
   const parts = [headline];
 
   if (rejected && item.statusReason) {
-    parts.push("", `**Reason:** ${item.statusReason}`);
+    parts.push("", `**原因：** ${item.statusReason}`);
   }
 
   // For non-review-thread items the follow-up is posted as a top-level PR
@@ -1139,7 +1140,7 @@ function buildFeedbackFollowUpBody(
     const preview = firstLine.length > 120 ? firstLine.slice(0, 120) + "…" : firstLine;
     parts.push(
       "",
-      `> Responding to [comment by @${item.author}](${item.sourceUrl}):`,
+      `> 正在回复 [@${item.author} 的评论](${item.sourceUrl})：`,
       `> ${preview}`,
     );
   }
@@ -5282,7 +5283,7 @@ export class PRBabysitter {
         await updateItemStatus(
           item.id,
           item.decision === "reject"
-            ? "**Rejected** — replied to the review thread and resolved the conversation."
+            ? "**已拒绝** — 已回复评论线程并解决会话。"
             : STATUS_MESSAGES.resolved(headShaForFollowUp),
         );
       }

@@ -2731,7 +2731,7 @@ test("babysitPR uses a CODEFACTORY_HOME worktree, passes GitHub context, and ver
   assert.deepEqual(postedFollowUps, [
     {
       id: "gh-review-comment-1",
-      body: `Addressed in commit \`def456\`.\n\nRenamed the variable from \`foo\` to \`bar\` as requested.\n\n<!-- codefactory-feedback:gh-review-comment-1 -->\n\n${APP_COMMENT_FOOTER}`,
+      body: `已在提交 \`def456\` 中处理。\n\nRenamed the variable from \`foo\` to \`bar\` as requested.\n\n<!-- codefactory-feedback:gh-review-comment-1 -->\n\n${APP_COMMENT_FOOTER}`,
     },
   ]);
   assert.equal(postedAgentComments.length, 1);
@@ -3336,7 +3336,7 @@ test("babysitPR omits repository links in GitHub comments when disabled", async 
     assert.deepEqual(postedFollowUps, [
       {
         id: "gh-review-comment-1",
-        body: "Addressed in commit `def456`.\n\nRenamed the variable from `foo` to `bar` as requested.\n\n<!-- codefactory-feedback:gh-review-comment-1 -->",
+        body: "已在提交 `def456` 中处理。\n\nRenamed the variable from `foo` to `bar` as requested.\n\n<!-- codefactory-feedback:gh-review-comment-1 -->",
       },
     ]);
     assert.equal(postedAgentComments.length, 1);
@@ -3397,7 +3397,7 @@ test("babysitPR keeps acceptance local and logs best-effort reaction failures", 
       makeFeedbackItem({
         id: "gh-review-comment-3",
         author: "code-factory",
-        body: `Addressed in commit \`def456\`.\n\n${firstItem.auditToken}`,
+        body: `已在提交 \`def456\` 中处理。\n\n${firstItem.auditToken}`,
         bodyHtml: `<p>Addressed in commit <code>def456</code>.</p><p>${firstItem.auditToken}</p>`,
         sourceId: "3",
         sourceNodeId: "PRRC_kwDO_followup_1",
@@ -3412,7 +3412,7 @@ test("babysitPR keeps acceptance local and logs best-effort reaction failures", 
       makeFeedbackItem({
         id: "gh-review-comment-4",
         author: "code-factory",
-        body: `Addressed in commit \`def456\`.\n\n${secondItem.auditToken}`,
+        body: `已在提交 \`def456\` 中处理。\n\n${secondItem.auditToken}`,
         bodyHtml: `<p>Addressed in commit <code>def456</code>.</p><p>${secondItem.auditToken}</p>`,
         sourceId: "4",
         sourceNodeId: "PRRC_kwDO_followup_2",
@@ -3544,7 +3544,7 @@ test("babysitPR posts progress replies when GitHub progress replies are enabled"
     const followUp = makeFeedbackItem({
       id: "gh-review-comment-2",
       author: "code-factory",
-      body: `Addressed in commit \`def456\`.\n\n${existingItem.auditToken}`,
+      body: `已在提交 \`def456\` 中处理。\n\n${existingItem.auditToken}`,
       bodyHtml: `<p>Addressed in commit <code>def456</code>.</p><p>${existingItem.auditToken}</p>`,
       sourceId: "2",
       sourceNodeId: "PRRC_kwDO_followup",
@@ -3611,13 +3611,13 @@ test("babysitPR posts progress replies when GitHub progress replies are enabled"
 
     await babysitter.babysitPR(pr.id, "codex");
 
-    const expectedAcceptedLine = "**Accepted** \u2014 queued for a code change.";
+    const expectedAcceptedLine = "**已接受** \u2014 已排队等待代码修改。";
     const expectedAcceptedStatus = `${expectedAcceptedLine}\n\n${APP_COMMENT_FOOTER}`;
     const expectedFinalStatusBody = [
       expectedAcceptedLine,
-      "**In progress** \u2014 applying the accepted fix.",
-      "**Verifying** \u2014 checking the applied changes.",
-      "**Resolved** \u2014 addressed in commit `def456`.",
+      "**进行中** \u2014 正在应用已接受的修复。",
+      "**验证中** \u2014 正在检查已应用的修改。",
+      "**已解决** \u2014 已在提交 `def456` 中处理。",
       "",
       APP_COMMENT_FOOTER,
     ].join("\n");
@@ -3648,7 +3648,7 @@ test("runQueuedBabysitPR recovers an existing status reply after restart", async
   const staleStatusReply = makeFeedbackItem({
     id: "gh-review-comment-77",
     author: "alex-morgan-o",
-    body: "\u23f3 **Accepted** \u2014 queued for a code change.",
+    body: "\u23f3 **已接受** \u2014 已排队等待代码修改。",
     sourceId: "77",
     sourceNodeId: "PRRC_kwDO_status",
     sourceUrl: "https://github.com/octo/example/pull/42#discussion_r77",
@@ -3770,8 +3770,8 @@ test("runQueuedBabysitPR recovers an existing status reply after restart", async
 
     await babysitter.runQueuedBabysitPR(pr.id, "codex");
 
-    assert.ok(updatedStatusBodies.some((body) => body.includes("**In progress**")));
-    assert.ok(updatedStatusBodies.at(-1)?.includes("**Resolved**"));
+    assert.ok(updatedStatusBodies.some((body) => body.includes("**进行中**")));
+    assert.ok(updatedStatusBodies.at(-1)?.includes("**已解决**"));
     const [run] = await storage.listAgentRuns({ prId: pr.id });
     assert.equal(run?.status, "completed");
     assert.equal((run?.metadata?.statusReplyRefs as Record<string, { commentDatabaseId: number }> | undefined)?.[existingItem.id]?.commentDatabaseId, 77);
@@ -3940,7 +3940,7 @@ test("babysitPR keeps failed GitHub progress replies concise", async () => {
     const body = statusReplyRefs.get(existingItem.id)?.body ?? "";
     assert.match(
       body,
-      /\*\*Needs attention\*\* \u2014 automatic fix failed: TypeScript check failed/,
+      /\*\*需要关注\*\* \u2014 自动修复失败：TypeScript check failed/,
     );
   } finally {
     delete process.env.CODEFACTORY_HOME;
@@ -4119,7 +4119,7 @@ test("babysitPR treats footerless status replies as non-actionable", async () =>
   await storage.updateConfig({ autoUpdateDocs: false });
   const statusReply = makeFeedbackItem({
     author: "octocat",
-    body: "**In progress** \u2014 applying the accepted fix.",
+    body: "**进行中** \u2014 正在应用已接受的修复。",
     bodyHtml: "<p><strong>In progress</strong> - applying the accepted fix.</p>",
     decision: null,
     status: "pending",
@@ -4689,7 +4689,7 @@ test("babysitPR replies to and resolves rejected review threads", async () => {
   assert.equal(postedFollowUps.length, 1, "rejected review thread should get a GitHub follow-up");
   assert.equal(postedFollowUps[0]?.id, rejectedItem.id);
   assert.equal(postedFollowUps[0]?.resolve, true, "follow-up should resolve the conversation");
-  assert.match(postedFollowUps[0]?.body ?? "", /Rejected/, "follow-up body should explain the rejection");
+  assert.match(postedFollowUps[0]?.body ?? "", /已拒绝|原因/, "follow-up body should explain the rejection in Chinese");
   assert.equal(resolvedThreads.includes(rejectedItem.threadId ?? ""), true, "thread should be resolved on GitHub");
   assert.equal(updatedItem?.threadResolved, true, "feedback item should be marked thread-resolved");
 
@@ -5415,7 +5415,7 @@ test("babysitPR continues comment remediation when docs assessment fails", async
   const followUp = makeFeedbackItem({
     id: "gh-review-comment-2",
     author: "code-factory",
-    body: `Addressed in commit \`def456\`.\n\n${existingItem.auditToken}`,
+    body: `已在提交 \`def456\` 中处理。\n\n${existingItem.auditToken}`,
     bodyHtml: `<p>Addressed in commit <code>def456</code>.</p><p>${existingItem.auditToken}</p>`,
     sourceId: "2",
     sourceNodeId: "PRRC_kwDO_followup",
@@ -5529,7 +5529,7 @@ test("babysitPR retries accepted in-progress feedback items that still need GitH
   const followUp = makeFeedbackItem({
     id: "gh-review-comment-2",
     author: "code-factory",
-    body: `Addressed in commit \`abc123\`.\n\n${existingItem.auditToken}`,
+    body: `已在提交 \`abc123\` 中处理。\n\n${existingItem.auditToken}`,
     bodyHtml: `<p>Addressed in commit <code>abc123</code>.</p><p>${existingItem.auditToken}</p>`,
     sourceId: "2",
     sourceNodeId: "PRRC_kwDO_followup",
@@ -5609,7 +5609,7 @@ test("babysitPR retries accepted in-progress feedback items that still need GitH
   assert.deepEqual(postedFollowUps, [
     {
       id: "gh-review-comment-1",
-      body: `Addressed in commit \`abc123\`.\n\n<!-- codefactory-feedback:gh-review-comment-1 -->\n\n${APP_COMMENT_FOOTER}`,
+      body: `已在提交 \`abc123\` 中处理。\n\n<!-- codefactory-feedback:gh-review-comment-1 -->\n\n${APP_COMMENT_FOOTER}`,
     },
   ]);
   assert.deepEqual(resolvedThreads, ["PRRT_kwDO_example"]);
@@ -5663,7 +5663,7 @@ test("resumeInterruptedRuns replays the persisted prompt when the PR head has no
   const followUp = makeFeedbackItem({
     id: "gh-review-comment-2",
     author: "code-factory",
-    body: `Addressed in commit \`def456\`.\n\n${existingItem.auditToken}`,
+    body: `已在提交 \`def456\` 中处理。\n\n${existingItem.auditToken}`,
     bodyHtml: `<p>Addressed in commit <code>def456</code>.</p><p>${existingItem.auditToken}</p>`,
     sourceId: "2",
     sourceNodeId: "PRRC_kwDO_followup",
@@ -6453,7 +6453,7 @@ test("babysitPR resolves lingering review threads without reposting an existing 
   const priorFollowUp = makeFeedbackItem({
     id: "gh-review-comment-2",
     author: "code-factory",
-    body: `Addressed in commit \`abc123\`.\n\n${existingItem.auditToken}`,
+    body: `已在提交 \`abc123\` 中处理。\n\n${existingItem.auditToken}`,
     bodyHtml: `<p>Addressed in commit <code>abc123</code>.</p><p>${existingItem.auditToken}</p>`,
     sourceId: "2",
     sourceNodeId: "PRRC_kwDO_followup",
@@ -6700,7 +6700,7 @@ test("babysitPR reposts GitHub follow-up when an earlier audit trail used the wr
   const priorFollowUp = makeFeedbackItem({
     id: "gh-review-comment-2",
     author: "code-factory",
-    body: `Addressed in commit \`abc123\`.\n\n${existingItem.auditToken}`,
+    body: `已在提交 \`abc123\` 中处理。\n\n${existingItem.auditToken}`,
     bodyHtml: `<p>Addressed in commit <code>abc123</code>.</p><p>${existingItem.auditToken}</p>`,
     sourceId: "2",
     sourceNodeId: "PRRC_kwDO_followup",
@@ -6718,7 +6718,7 @@ test("babysitPR reposts GitHub follow-up when an earlier audit trail used the wr
   const correctedFollowUp = makeFeedbackItem({
     id: "gh-review-comment-3",
     author: "code-factory",
-    body: `Addressed in commit \`abc123\`.\n\n${existingItem.auditToken}`,
+    body: `已在提交 \`abc123\` 中处理。\n\n${existingItem.auditToken}`,
     bodyHtml: `<p>Addressed in commit <code>abc123</code>.</p><p>${existingItem.auditToken}</p>`,
     sourceId: "3",
     sourceNodeId: "PRRC_kwDO_followup_corrected",
@@ -6820,7 +6820,7 @@ test("babysitPR reposts GitHub follow-up when an earlier audit trail used the wr
   assert.deepEqual(postedFollowUps, [
     {
       id: "gh-review-comment-1",
-      body: `Addressed in commit \`abc123\`.\n\n<!-- codefactory-feedback:gh-review-comment-1 -->\n\n${APP_COMMENT_FOOTER}`,
+      body: `已在提交 \`abc123\` 中处理。\n\n<!-- codefactory-feedback:gh-review-comment-1 -->\n\n${APP_COMMENT_FOOTER}`,
     },
   ]);
   assert.deepEqual(resolvedThreads, ["PRRT_kwDO_example"]);
@@ -7162,7 +7162,7 @@ test("babysitPR skips conflict resolution when PR is mergeable", async () => {
   const followUp = makeFeedbackItem({
     id: "gh-review-comment-2",
     author: "code-factory",
-    body: `Addressed in commit \`abc123\`.\n\n${existingItem.auditToken}`,
+    body: `已在提交 \`abc123\` 中处理。\n\n${existingItem.auditToken}`,
     bodyHtml: `<p>Addressed.</p><p>${existingItem.auditToken}</p>`,
     sourceId: "2",
     sourceNodeId: "PRRC_kwDO_followup",
