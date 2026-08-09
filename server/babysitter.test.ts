@@ -6316,7 +6316,7 @@ test("runQueuedBabysitPR falls back during agent apply when enabled", async () =
   assert.ok(logs.some((log) => log.level === "warn" && log.message.includes("Falling back from claude to codex")));
 });
 
-test("runQueuedBabysitPR launches code-owner fallback after the default run fails", async () => {
+test("runQueuedBabysitPR recovers when a rejected fallback push is already contained in the remote", async () => {
   const storage = new MemStorage();
   await storage.updateConfig({ autoUpdateDocs: false });
   const pr = await storage.addPR({
@@ -6344,6 +6344,11 @@ test("runQueuedBabysitPR launches code-owner fallback after the default run fail
     prompt: string;
     timeoutMs?: number;
   }> = [];
+  const gitCommands: string[] = [];
+  const gitRunner = makeGitRunCommand({
+    localHeadSha: "fallback456",
+    remoteHeadSha: "advanced789",
+  });
 
   try {
     const babysitter = new PRBabysitter(
@@ -6371,10 +6376,13 @@ test("runQueuedBabysitPR launches code-owner fallback after the default run fail
 
           return { code: 0, stdout: "fallback handled the PR", stderr: "" };
         },
-        runCommand: makeGitRunCommand({
-          localHeadSha: "def456",
-          remoteHeadSha: "def456",
-        }),
+        runCommand: async (command, args) => {
+          gitCommands.push([command, ...args].join(" "));
+          if (command === "git" && args[0] === "push") {
+            return { code: 1, stdout: "", stderr: "fetch first" };
+          }
+          return gitRunner(command, args);
+        },
       },
       undefined,
       async (...args) => backgroundJobQueue.enqueue(...args),
@@ -6403,6 +6411,7 @@ test("runQueuedBabysitPR launches code-owner fallback after the default run fail
   assert.equal(updated?.status, "watching");
   assert.equal(run?.status, "completed");
   assert.equal(run?.phase, "code-owner-fallback.completed");
+  assert.ok(gitCommands.some((command) => command.startsWith("git push")));
   assert.match(String(run?.metadata?.defaultFailure ?? ""), /default run failed/);
   const fallbackMetadata = run?.metadata?.codeOwnerFallback as Record<string, unknown> | undefined;
   assert.equal(fallbackMetadata?.status, "completed");
@@ -6412,6 +6421,7 @@ test("runQueuedBabysitPR launches code-owner fallback after the default run fail
   assert.equal(typeof fallbackMetadata?.startedAt, "string");
   assert.equal(typeof fallbackMetadata?.completedAt, "string");
   assert.ok(logs.some((log) => log.phase === "code-owner-fallback" && log.message.includes("Launching claude code-owner fallback")));
+  assert.ok(logs.some((log) => log.level === "warn" && log.message.includes("already contains code-owner fallback work")));
   const jobs = await storage.listBackgroundJobs({ kind: "babysit_pr", status: "queued" });
   assert.equal(jobs.length, 1);
   assert.equal(jobs[0]?.targetId, pr.id);
@@ -6484,6 +6494,11 @@ test("runQueuedBabysitPR commits and pushes uncommitted code-owner fallback agen
           // Local head is a new commit the agent (or PatchDeck) created.
           if (args[0] === "rev-parse" && args[1] === "HEAD") {
             return { code: 0, stdout: "localnew123\n", stderr: "" };
+          }
+
+          if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+            const alreadyPushed = gitCommands.some((cmd) => cmd.startsWith("git push") && cmd.includes("HEAD:feature/verbose"));
+            return { code: alreadyPushed ? 0 : 1, stdout: "", stderr: "" };
           }
 
           // FETCH_HEAD reflects the remote after the push: once the fetch
@@ -7020,7 +7035,7 @@ test("babysitPR resolves merge conflicts when PR is not mergeable", async () => 
 
   let conflictAgentPrompt = "";
   let fixAgentCalled = false;
-  let conflictResolved = false;
+  let conflictStaged = false;
   const postedAgentComments: string[] = [];
   const pullSummary = makePullSummary(pr, { mergeable: false });
   const mergeAttempted = { value: false };
@@ -7059,7 +7074,6 @@ test("babysitPR resolves merge conflicts when PR is not mergeable", async () => 
       applyFixesWithAgent: async ({ prompt, onStdoutChunk, onStderrChunk }) => {
         if (prompt.includes("merge conflicts")) {
           conflictAgentPrompt = prompt;
-          conflictResolved = true;
           onStdoutChunk?.("resolved conflicts\n");
           onStderrChunk?.("");
           return { code: 0, stdout: "resolved conflicts\n", stderr: "" };
@@ -7072,8 +7086,12 @@ test("babysitPR resolves merge conflicts when PR is not mergeable", async () => 
           mergeAttempted.value = true;
           return { code: 1, stdout: "", stderr: "CONFLICT (content): Merge conflict in src/example.ts" };
         }
+        if (command === "git" && args[0] === "add") {
+          conflictStaged = true;
+          return { code: 0, stdout: "", stderr: "" };
+        }
         if (command === "git" && args[0] === "diff" && args[1] === "--name-only" && args[2] === "--diff-filter=U") {
-          return { code: 0, stdout: conflictResolved ? "" : "src/example.ts\n", stderr: "" };
+          return { code: 0, stdout: conflictStaged ? "" : "src/example.ts\n", stderr: "" };
         }
         return gitRunner(command, args, opts);
       },
@@ -7086,6 +7104,7 @@ test("babysitPR resolves merge conflicts when PR is not mergeable", async () => 
   const logs = await storage.getLogs(pr.id);
 
   assert.equal(mergeAttempted.value, true);
+  assert.equal(conflictStaged, true);
   assert.equal(updated?.status, "watching");
   assert.equal(fixAgentCalled, false, "Should not run the fix agent when there are no comment/status tasks");
   assert.match(conflictAgentPrompt, /merge conflicts/i);
