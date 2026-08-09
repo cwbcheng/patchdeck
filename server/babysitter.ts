@@ -3376,6 +3376,21 @@ export class PRBabysitter {
     }): Promise<void> => {
       const { prId, cwd, repoCacheDir, remoteName, headRef, agent } = params;
       const phase = "code-owner-fallback";
+      const remoteContainsLocalHead = async (localHead: string, remoteHead: string): Promise<boolean> => {
+        if (localHead === remoteHead) {
+          return true;
+        }
+
+        const result = await this.runtime.runCommand(
+          "git",
+          ["merge-base", "--is-ancestor", localHead, remoteHead],
+          { cwd, timeoutMs: 5000 },
+        );
+        if (result.code > 1) {
+          throw new Error(formatGitFailure("checking whether remote contains code-owner fallback work", result));
+        }
+        return result.code === 0;
+      };
 
       // Commit any uncommitted agent edits so the local head captures them.
       const committed = await commitDirtyWorktree({
@@ -3386,23 +3401,12 @@ export class PRBabysitter {
         context: "code-owner fallback agent run",
       });
 
-      // If the agent already committed but did not push (or we just committed),
-      // push the local head to the PR branch. When the agent already pushed,
-      // local HEAD equals the remote HEAD and the push is a no-op success.
-      const pushResult = await runLoggedCommand({
-        currentPrId: prId,
-        command: "git",
-        args: ["push", remoteName, `HEAD:${headRef}`],
-        cwd,
-        timeoutMs: 120000,
-        phase,
-        successMessage: `Pushed code-owner fallback work to ${remoteName}/${headRef}`,
-      });
-      if (pushResult.code !== 0) {
-        throw new Error(formatGitFailure(`pushing ${remoteName}/${headRef} after code-owner fallback`, pushResult));
-      }
+      const pushResult = await this.runtime.runCommand(
+        "git",
+        ["push", remoteName, `HEAD:${headRef}`],
+        { cwd, timeoutMs: 120000 },
+      );
 
-      // Confirm the pushed head is visible on the remote.
       const remoteFetch = await runLoggedCommand({
         currentPrId: prId,
         command: "git",
@@ -3440,15 +3444,28 @@ export class PRBabysitter {
         throw new Error(formatGitFailure("reading local PR head after code-owner fallback", localHead));
       }
 
-      if (localHead.stdout.trim() !== remoteHead.stdout.trim()) {
+      const localHeadSha = localHead.stdout.trim();
+      const remoteHeadSha = remoteHead.stdout.trim();
+      const reflectedOnRemote = await remoteContainsLocalHead(localHeadSha, remoteHeadSha);
+      if (!reflectedOnRemote && pushResult.code !== 0) {
+        throw new Error(formatGitFailure(`pushing ${remoteName}/${headRef} after code-owner fallback`, pushResult));
+      }
+      if (!reflectedOnRemote) {
         throw new Error(
-          `Code-owner fallback work was not reflected on ${remoteName}/${headRef} (local ${localHead.stdout.trim().slice(0, 8)}, remote ${remoteHead.stdout.trim().slice(0, 8)})`,
+          `Code-owner fallback work was not reflected on ${remoteName}/${headRef} (local ${localHeadSha.slice(0, 8)}, remote ${remoteHeadSha.slice(0, 8)})`,
         );
+      }
+
+      if (pushResult.code !== 0) {
+        await queueLog(prId, "warn", `Remote ${remoteName}/${headRef} already contains code-owner fallback work after push rejection`, {
+          phase,
+          metadata: { code: pushResult.code, summary: summarizeCommandFailure(pushResult) },
+        });
       }
 
       await queueLog(prId, "info", `Code-owner fallback work finalized on ${remoteName}/${headRef}`, {
         phase,
-        metadata: { committed, remoteHead: remoteHead.stdout.trim().slice(0, 12) },
+        metadata: { committed, remoteHead: remoteHeadSha.slice(0, 12) },
       });
     };
 
@@ -4894,6 +4911,19 @@ export class PRBabysitter {
                 phase: "conflict.agent",
                 metadata: { code: conflictResult.code },
               });
+
+              const stageResolvedConflicts = await runLoggedCommand({
+                currentPrId: pr.id,
+                command: "git",
+                args: ["add", "-A"],
+                cwd: worktreePath,
+                timeoutMs: 30000,
+                phase: "conflict.agent",
+                successMessage: "Staged resolved merge conflict files",
+              });
+              if (stageResolvedConflicts.code !== 0) {
+                throw new Error(formatGitFailure("staging resolved merge conflicts", stageResolvedConflicts));
+              }
 
               const unresolvedAfterAgent = await this.runtime.runCommand("git", ["diff", "--name-only", "--diff-filter=U"], {
                 cwd: worktreePath,
