@@ -296,29 +296,36 @@ function countDecisions(items: FeedbackItem[]): {
 function mergeFeedbackItems(existing: FeedbackItem[], incoming: FeedbackItem[]): { merged: FeedbackItem[]; newCount: number } {
   const previousById = new Map(existing.map((item) => [item.id, item]));
   let newCount = 0;
+  const normalizeResolvedThread = (item: FeedbackItem) =>
+    item.replyKind === "review_thread"
+      && item.threadResolved === true
+      && item.decision === "accept"
+      && !isFeedbackClosedStatus(item.status)
+      ? markResolved(item)
+      : item;
 
   const merged = incoming.map((item) => {
     const previous = previousById.get(item.id);
     if (!previous) {
       newCount += 1;
-      return item;
+      return normalizeResolvedThread(item);
     }
 
     // Preserve triage decisions, action annotations, and lifecycle status across refreshes.
-    return {
+    return normalizeResolvedThread({
       ...item,
       decision: previous.decision,
       decisionReason: previous.decisionReason,
       action: previous.action,
       status: previous.status,
       statusReason: previous.statusReason,
-    };
+    });
   });
 
   // Keep historical items that are no longer returned by API to avoid losing manual triage context.
   for (const item of existing) {
     if (!merged.find((candidate) => candidate.id === item.id)) {
-      merged.push(item);
+      merged.push(normalizeResolvedThread(item));
     }
   }
 
@@ -4377,7 +4384,12 @@ export class PRBabysitter {
           metadata: { baseRef: pullSummary.baseRef, mergeable: pullSummary.mergeable },
         });
       }
-      const shouldRunForcedReplay = Boolean(forcedFixPrompt && !skipForcedReplay);
+      const hasCurrentHeadDocsTask = getCurrentHeadDocsAssessment(pr, pullSummary.headSha)?.status === "needed";
+      const shouldRunForcedReplay = Boolean(
+        forcedFixPrompt
+        && !skipForcedReplay
+        && (effectiveCommentTasks.length > 0 || statusTasks.length > 0 || hasCurrentHeadDocsTask),
+      );
       const disableAgentExecution = Boolean(forcedFixPrompt && skipForcedReplay);
       const hasCommentOrStatusAgentWork = !disableAgentExecution && (effectiveCommentTasks.length > 0 || statusTasks.length > 0 || shouldRunForcedReplay);
       const currentHeadDocsAssessment = getCurrentHeadDocsAssessment(pr, pullSummary.headSha);
