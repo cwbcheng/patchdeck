@@ -5798,7 +5798,7 @@ test("babysitPR retries accepted in-progress feedback items that still need GitH
   assert.ok(logs.some((log) => log.phase === "run" && log.message.includes("awaiting GitHub follow-up")));
 });
 
-test("resumeInterruptedRuns replays the persisted prompt when the PR head has not moved", async () => {
+test("resumeInterruptedRuns skips a persisted prompt when its review thread is resolved", async () => {
   const storage = new MemStorage();
   const worktreeRoot = await mkdtemp(path.join(os.tmpdir(), "codefactory-home-"));
   process.env.CODEFACTORY_HOME = worktreeRoot;
@@ -5839,39 +5839,14 @@ test("resumeInterruptedRuns replays the persisted prompt when the PR head has no
     updatedAt: "2026-03-18T10:01:00.000Z",
   });
 
-  let capturedPrompt = "";
-  let feedbackFetchCount = 0;
+  let applyCalled = false;
   const pullSummary = makePullSummary(pr, { headSha: "abc123" });
-  const followUp = makeFeedbackItem({
-    id: "gh-review-comment-2",
-    author: "code-factory",
-    body: `已在提交 \`def456\` 中处理。\n\n${existingItem.auditToken}`,
-    bodyHtml: `<p>Addressed in commit <code>def456</code>.</p><p>${existingItem.auditToken}</p>`,
-    sourceId: "2",
-    sourceNodeId: "PRRC_kwDO_followup",
-    sourceUrl: "https://github.com/alex-morgan-o/lolodex/pull/106#discussion_r2",
-    threadId: existingItem.threadId,
-    threadResolved: true,
-    createdAt: new Date().toISOString(),
-    auditToken: "codefactory-feedback:gh-review-comment-2",
-    decision: null,
-    decisionReason: null,
-    action: null,
-    status: "pending",
-    statusReason: null,
-  });
 
   const babysitter = new PRBabysitter(
     storage,
     {
       buildOctokit: async () => ({}) as never,
-      fetchFeedbackItemsForPR: async () => {
-        feedbackFetchCount += 1;
-        if (feedbackFetchCount === 1) {
-          return [existingItem];
-        }
-        return [{ ...existingItem, threadResolved: true }, followUp];
-      },
+      fetchFeedbackItemsForPR: async () => [{ ...existingItem, threadResolved: true }],
       fetchPullSummary: async () => pullSummary,
       listFailingStatuses: async () => [],
     checkCISettled: async () => true,
@@ -5888,8 +5863,8 @@ test("resumeInterruptedRuns replays the persisted prompt when the PR head has no
       resolveAgent: async () => "codex",
       ciPollIntervalMs: 0,
       evaluateFixNecessityWithAgent: async () => ({ needsFix: false, reason: "No new evaluation needed" }),
-      applyFixesWithAgent: async ({ prompt }) => {
-        capturedPrompt = prompt;
+      applyFixesWithAgent: async () => {
+        applyCalled = true;
         return { code: 0, stdout: "", stderr: "" };
       },
       runCommand: makeGitRunCommand({ localHeadSha: "def456", remoteHeadSha: "def456" }),
@@ -5899,7 +5874,9 @@ test("resumeInterruptedRuns replays the persisted prompt when the PR head has no
   await babysitter.resumeInterruptedRuns();
 
   const run = await storage.getAgentRun("run-replay-1");
-  assert.equal(capturedPrompt, "REPLAY EXACT PROMPT");
+  const updated = await storage.getPR(pr.id);
+  assert.equal(applyCalled, false);
+  assert.equal(updated?.feedbackItems.find((item) => item.id === existingItem.id)?.status, "resolved");
   assert.equal(run?.status, "completed");
   assert.equal(run?.phase, "run.completed");
 

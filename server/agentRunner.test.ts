@@ -3,7 +3,43 @@ import { chmod, copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { applyFixesWithAgent, buildAgentCommandArgs, checkAgentHealth, detectAgentUnavailability, evaluateFixNecessityWithAgent, resolveAgent, resolveCommandPath, runCommand, summarizeAgentCommandFailure } from "./agentRunner";
+import { applyFixesWithAgent, buildAgentCommandArgs, checkAgentHealth, detectAgentUnavailability, evaluateFixNecessityWithAgent, resolveAgent, resolveCommandPath, runAgentCommand, runCommand, summarizeAgentCommandFailure } from "./agentRunner";
+
+test("runAgentCommand honors the configured codex command", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "fake-codex-command-bin-"));
+  const codexPath = path.join(tempRoot, process.platform === "win32" ? "codex.cmd" : "codex");
+  const configuredPath = path.join(tempRoot, process.platform === "win32" ? "codex-opencode-go.cmd" : "codex-opencode-go");
+  const markerPath = path.join(tempRoot, "configured.txt");
+  const originalPath = process.env.PATH;
+  const originalCommand = process.env.PATCHDECK_CODEX_COMMAND;
+
+  try {
+    if (process.platform === "win32") {
+      await writeFile(codexPath, "@echo off\r\nexit /b 17\r\n", "utf8");
+      await writeFile(configuredPath, `@echo off\r\necho configured>"${markerPath}"\r\nexit /b 0\r\n`, "utf8");
+    } else {
+      await writeFile(codexPath, "#!/bin/sh\nexit 17\n", "utf8");
+      await writeFile(configuredPath, `#!/bin/sh\necho configured > "${markerPath}"\n`, "utf8");
+      await chmod(codexPath, 0o755);
+      await chmod(configuredPath, 0o755);
+    }
+    process.env.PATH = [tempRoot, originalPath].filter(Boolean).join(path.delimiter);
+    process.env.PATCHDECK_CODEX_COMMAND = "codex-opencode-go";
+
+    const result = await runAgentCommand("codex", ["exec"]);
+
+    assert.equal(result.code, 0);
+    assert.equal(await readFile(markerPath, "utf8"), "configured\n");
+  } finally {
+    process.env.PATH = originalPath;
+    if (originalCommand === undefined) {
+      delete process.env.PATCHDECK_CODEX_COMMAND;
+    } else {
+      process.env.PATCHDECK_CODEX_COMMAND = originalCommand;
+    }
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
 
 test("runCommand reports a timeout even when the child exits 0 after SIGTERM", async () => {
   const result = await runCommand(

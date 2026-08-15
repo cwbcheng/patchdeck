@@ -71,6 +71,12 @@ const EXTRA_AGENT_COMMAND_DIRS = [
   path.join(homedir(), ".cargo", "bin"),
 ];
 
+function getAgentCommand(agent: CodingAgent): string {
+  return agent === "codex" && process.env.PATCHDECK_CODEX_COMMAND?.trim()
+    ? process.env.PATCHDECK_CODEX_COMMAND.trim()
+    : agent;
+}
+
 export function detectAgentUnavailability(message: string): AgentUnavailabilityKind | null {
   const lower = message.toLowerCase();
   if (lower.includes("unknown coding agent")) {
@@ -134,7 +140,8 @@ export async function runAgentCommand(
   args: string[],
   options?: Parameters<typeof runCommand>[2],
 ): Promise<CommandResult> {
-  return runCommand((await resolveCommandPath(agent)) ?? agent, args, options);
+  const command = getAgentCommand(agent);
+  return runCommand((await resolveCommandPath(command)) ?? command, args, options);
 }
 
 export async function resolveAgent(
@@ -145,7 +152,7 @@ export async function resolveAgent(
     preferred = "codex";
   }
 
-  if (await commandExists(preferred)) {
+  if (await commandExists(getAgentCommand(preferred))) {
     return preferred;
   }
 
@@ -154,7 +161,7 @@ export async function resolveAgent(
   }
 
   const fallback = preferred === "codex" ? "claude" : "codex";
-  if (await commandExists(fallback)) {
+  if (await commandExists(getAgentCommand(fallback))) {
     return fallback;
   }
 
@@ -166,7 +173,7 @@ export async function checkAgentHealth(agent: CodingAgent): Promise<AgentHealthR
     return { ok: false, reason: `Unknown coding agent: ${agent}` };
   }
 
-  if (!(await commandExists(agent))) {
+  if (!(await commandExists(getAgentCommand(agent)))) {
     return { ok: false, reason: `${agent} CLI is not installed` };
   }
 
