@@ -2662,6 +2662,7 @@ test("retryFeedbackItem serializes concurrent retry updates for the same PR", as
   const storage = new MemStorage();
   const failedItem = makeFeedbackItem({
     id: "gh-review-comment-1",
+    decision: "accept",
     status: "failed",
     statusReason: "GitHub follow-up failed",
   });
@@ -2674,6 +2675,7 @@ test("retryFeedbackItem serializes concurrent retry updates for the same PR", as
     auditToken: "codefactory-feedback:gh-review-comment-2",
     line: 24,
     createdAt: "2026-03-15T10:01:00.000Z",
+    decision: "accept",
     status: "warning",
     statusReason: "GitHub comment could not be posted",
   });
