@@ -74,6 +74,40 @@ test("runCommand escalates timed-out children that ignore SIGTERM", async () => 
   assert.ok(elapsedMs < 1500, `expected forced cleanup, took ${elapsedMs}ms`);
 });
 
+test("runCommand renews the idle timeout when the child reports progress", async () => {
+  const startedAt = Date.now();
+  const result = await runCommand(
+    process.execPath,
+    [
+      "-e",
+      "console.log('started'); setTimeout(() => console.log('progress'), 200); setInterval(() => {}, 1000);",
+    ],
+    { timeoutMs: 3000, idleTimeoutMs: 1000 },
+  );
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(result.code, 124);
+  assert.equal(result.timedOut, true);
+  assert.match(result.stderr, /no output for 1000ms/i);
+  assert.ok(elapsedMs >= 1100, `expected progress to renew the idle timeout, took ${elapsedMs}ms`);
+});
+
+test("runCommand keeps an absolute timeout while progress renews the idle timeout", async () => {
+  const result = await runCommand(
+    process.execPath,
+    [
+      "-e",
+      "setInterval(() => console.log('progress'), 40);",
+    ],
+    { timeoutMs: 250, idleTimeoutMs: 100 },
+  );
+
+  assert.equal(result.code, 124);
+  assert.equal(result.timedOut, true);
+  assert.match(result.stderr, /timed out after 250ms/i);
+  assert.doesNotMatch(result.stderr, /no output/i);
+});
+
 test("evaluateFixNecessityWithAgent throws a clear error when codex writes no output file", async () => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "fake-codex-bin-"));
   const fakeCodexPath = path.join(

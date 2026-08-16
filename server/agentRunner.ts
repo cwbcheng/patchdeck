@@ -292,10 +292,11 @@ export async function applyFixesWithAgent(params: {
   settings?: AgentRuntimeSettings;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  idleTimeoutMs?: number;
   onStdoutChunk?: (chunk: string) => void;
   onStderrChunk?: (chunk: string) => void;
 }): Promise<CommandResult> {
-  const { agent, cwd, prompt, settings, env, timeoutMs = 5400000, onStdoutChunk, onStderrChunk } = params;
+  const { agent, cwd, prompt, settings, env, timeoutMs = 5400000, idleTimeoutMs = 1800000, onStdoutChunk, onStderrChunk } = params;
 
   if (agent === "codex") {
     const result = await runAgentCommand(
@@ -307,7 +308,7 @@ export async function applyFixesWithAgent(params: {
         "workspace-write",
         prompt,
       ], settings),
-      { cwd, env, timeoutMs, onStdoutChunk, onStderrChunk },
+      { cwd, env, timeoutMs, idleTimeoutMs, onStdoutChunk, onStderrChunk },
     );
 
     return result;
@@ -320,7 +321,7 @@ export async function applyFixesWithAgent(params: {
       "--dangerously-skip-permissions",
       prompt,
     ], settings),
-    { cwd, env, timeoutMs, onStdoutChunk, onStderrChunk },
+    { cwd, env, timeoutMs, idleTimeoutMs, onStdoutChunk, onStderrChunk },
   );
 }
 
@@ -496,6 +497,7 @@ export async function runCommand(
   options?: {
     cwd?: string;
     timeoutMs?: number;
+    idleTimeoutMs?: number;
     killTimeoutMs?: number;
     env?: NodeJS.ProcessEnv;
     onStdoutChunk?: (chunk: string) => void;
@@ -503,6 +505,7 @@ export async function runCommand(
   },
 ): Promise<CommandResult> {
   const timeoutMs = options?.timeoutMs ?? 120000;
+  const idleTimeoutMs = options?.idleTimeoutMs;
   const killTimeoutMs = options?.killTimeoutMs ?? 5000;
 
   return new Promise((resolve) => {
@@ -515,33 +518,57 @@ export async function runCommand(
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let timeoutMessage = "";
+    let idleTimer: NodeJS.Timeout | null = null;
     let killTimer: NodeJS.Timeout | null = null;
 
     const clearTimers = () => {
       clearTimeout(timer);
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
       if (killTimer) {
         clearTimeout(killTimer);
         killTimer = null;
       }
     };
 
-    const timer = setTimeout(() => {
+    const terminateForTimeout = (message: string) => {
+      if (timedOut) return;
       timedOut = true;
+      timeoutMessage = message;
       child.kill("SIGTERM");
       killTimer = setTimeout(() => {
         child.kill("SIGKILL");
       }, killTimeoutMs);
-    }, timeoutMs);
+    };
+
+    const timer = setTimeout(
+      () => terminateForTimeout(`Command timed out after ${timeoutMs}ms`),
+      timeoutMs,
+    );
+    const renewIdleTimeout = () => {
+      if (idleTimeoutMs === undefined || timedOut) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(
+        () => terminateForTimeout(`Command produced no output for ${idleTimeoutMs}ms`),
+        idleTimeoutMs,
+      );
+    };
+    renewIdleTimeout();
 
     child.stdout.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       stdout += text;
+      renewIdleTimeout();
       options?.onStdoutChunk?.(text);
     });
 
     child.stderr.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       stderr += text;
+      renewIdleTimeout();
       options?.onStderrChunk?.(text);
     });
 
@@ -549,7 +576,7 @@ export async function runCommand(
       clearTimers();
       const stderrParts = [stderr.trim()];
       if (timedOut) {
-        stderrParts.push(`Command timed out after ${timeoutMs}ms`);
+        stderrParts.push(timeoutMessage);
       } else if (signal) {
         stderrParts.push(`Command terminated by signal ${signal}`);
       }
