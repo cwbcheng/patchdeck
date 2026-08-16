@@ -114,6 +114,8 @@ const APP_REPOSITORY_URL = "https://github.com/jeremymcs/patchdeck";
 export const APP_COMMENT_FOOTER = formatAppCommentFooter(APP_NAME, true);
 const AUDIT_TOKEN_PATTERN = /\bcodefactory-feedback:[^\s<>()[\]{}"']+/g;
 
+class AgentHealthCheckError extends Error {}
+
 export class TerminalBabysitterError extends Error {
   constructor(message: string) {
     super(message);
@@ -2064,7 +2066,7 @@ export class PRBabysitter {
         });
       }));
     }
-    throw new Error(message);
+    throw new AgentHealthCheckError(message);
   }
 
   private async supersedeActiveHealingSessionsForArchivedPr(prId: string): Promise<void> {
@@ -5688,6 +5690,7 @@ export class PRBabysitter {
           && !recoveryMode
           && !forcedFixPrompt
           && !isNonCritical
+          && !(error instanceof AgentHealthCheckError)
           && !isAgentUnavailableError(error),
         );
 

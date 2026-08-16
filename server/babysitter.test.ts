@@ -6516,6 +6516,59 @@ test("runQueuedBabysitPR launches code-owner fallback after the default run fail
   assert.equal(jobs[0]?.payload.monitorReason, "GitHub mergeable state is blocked");
 });
 
+test("runQueuedBabysitPR does not launch code-owner fallback after a transient health timeout", async () => {
+  const storage = new MemStorage();
+  await storage.updateConfig({ autoUpdateDocs: false });
+  const pr = await storage.addPR({
+    number: 107,
+    title: "Health timeout PR",
+    repo: "alex-morgan-o/lolodex",
+    branch: "feature/health-timeout",
+    author: "octocat",
+    url: "https://github.com/alex-morgan-o/lolodex/pull/107",
+    status: "watching",
+    feedbackItems: [],
+    accepted: 0,
+    rejected: 0,
+    flagged: 0,
+    testsPassed: null,
+    lintPassed: null,
+    lastChecked: null,
+  });
+  let applyCalls = 0;
+
+  const babysitter = new PRBabysitter(
+    storage,
+    makeWatcherGitHubService({
+      fetchPullSummary: async () => makePullSummary(pr),
+    }),
+    {
+      checkAgentHealth: async () => ({
+        ok: false,
+        reason: "codex health check failed: Command timed out after 30000ms",
+      }),
+      resolveAgent: async () => "codex",
+      applyFixesWithAgent: async () => {
+        applyCalls += 1;
+        return { code: 0, stdout: "fallback ran", stderr: "" };
+      },
+      runCommand: makeGitRunCommand(),
+    },
+  );
+
+  await assert.rejects(
+    () => babysitter.runQueuedBabysitPR(pr.id, "codex"),
+    /Agent health check failed.*timed out after 30000ms/,
+  );
+
+  const [run] = await storage.listAgentRuns({ prId: pr.id });
+  const logs = await storage.getLogs(pr.id);
+  assert.equal(applyCalls, 0);
+  assert.equal(run?.phase, "run.failed");
+  assert.equal(run?.metadata?.codeOwnerFallback, undefined);
+  assert.ok(logs.every((log) => log.phase !== "code-owner-fallback"));
+});
+
 test("runQueuedBabysitPR commits and pushes uncommitted code-owner fallback agent changes", async () => {
   const storage = new MemStorage();
   await storage.updateConfig({ autoUpdateDocs: false });
