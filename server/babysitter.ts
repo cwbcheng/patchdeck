@@ -305,13 +305,14 @@ function mergeFeedbackItems(existing: FeedbackItem[], incoming: FeedbackItem[]):
     }
 
     // Preserve triage decisions, action annotations, and lifecycle status across refreshes.
+    const incomingIsTerminal = item.status !== "pending";
     return {
       ...item,
-      decision: previous.decision,
-      decisionReason: previous.decisionReason,
+      decision: incomingIsTerminal ? item.decision ?? previous.decision : previous.decision,
+      decisionReason: incomingIsTerminal ? item.decisionReason ?? previous.decisionReason : previous.decisionReason,
       action: previous.action,
-      status: previous.status,
-      statusReason: previous.statusReason,
+      status: incomingIsTerminal ? item.status : previous.status,
+      statusReason: incomingIsTerminal ? item.statusReason : previous.statusReason,
     };
   });
 
@@ -4100,7 +4101,20 @@ export class PRBabysitter {
         phase: "evaluate.comments",
       });
 
-      const evaluatedItems = new Map<string, FeedbackItem>();
+      const persistEvaluation = async (evaluatedItem: FeedbackItem) => {
+        const updatedItems = pr.feedbackItems.map((item) => item.id === evaluatedItem.id ? evaluatedItem : item);
+        const counters = countDecisions(updatedItems);
+        const updatedPR = await this.storage.updatePR(pr.id, {
+          feedbackItems: updatedItems,
+          accepted: counters.accepted,
+          rejected: counters.rejected,
+          flagged: counters.flagged,
+        });
+        if (!updatedPR) {
+          throw new Error(`Failed to persist evaluation for feedback item ${evaluatedItem.id}`);
+        }
+        pr = updatedPR;
+      };
 
       for (const item of pendingComments) {
         await queueLog(pr.id, "info", `Inspecting feedback from ${item.author}`, {
@@ -4114,7 +4128,7 @@ export class PRBabysitter {
 
         if (isCodeFactoryComment(item.body)) {
           const reason = "PatchDeck-authored agent command comment; no code change required";
-          evaluatedItems.set(item.id, applyEvaluationDecision(item, false, reason));
+          await persistEvaluation(applyEvaluationDecision(item, false, reason));
           await queueLog(pr.id, "info", `Ignored self-authored agent command comment ${item.id}`, {
             phase: "evaluate.comments",
             metadata: {
@@ -4127,7 +4141,7 @@ export class PRBabysitter {
 
         if (looksLikeStatusReply(item.body)) {
           const reason = "PatchDeck status comment; no code change required";
-          evaluatedItems.set(item.id, applyEvaluationDecision(item, false, reason));
+          await persistEvaluation(applyEvaluationDecision(item, false, reason));
           await queueLog(pr.id, "info", `Ignored self-authored status comment ${item.id}`, {
             phase: "evaluate.comments",
             metadata: {
@@ -4140,7 +4154,7 @@ export class PRBabysitter {
 
         if (isAutomationAuditTrailFollowUp(item, pr.feedbackItems)) {
           const reason = "Automation audit trail follow-up; no code change required";
-          evaluatedItems.set(item.id, applyEvaluationDecision(item, false, reason));
+          await persistEvaluation(applyEvaluationDecision(item, false, reason));
           await queueLog(pr.id, "info", `Ignored audit-trail follow-up comment ${item.id}`, {
             phase: "evaluate.comments",
             metadata: {
@@ -4153,7 +4167,7 @@ export class PRBabysitter {
 
         if (isTrustedReviewer(item.author, config.trustedReviewers)) {
           const reason = `Auto-accepted: trusted reviewer @${item.author}`;
-          evaluatedItems.set(item.id, applyEvaluationDecision(item, true, reason));
+          await persistEvaluation(applyEvaluationDecision(item, true, reason));
           await queueLog(pr.id, "info", `Auto-accepted feedback ${item.id} from trusted reviewer @${item.author}`, {
             phase: "evaluate.comments",
             metadata: {
@@ -4184,14 +4198,28 @@ export class PRBabysitter {
           metadata: { feedbackId: item.id, agent, prompt: evalPrompt },
         });
 
-        const evaluation = await evaluateWithCurrentAgent({
-          cwd: process.cwd(),
-          prompt: evalPrompt,
-          phase: "evaluate.comments",
-        });
+        let evaluation;
+        try {
+          evaluation = await evaluateWithCurrentAgent({
+            cwd: process.cwd(),
+            prompt: evalPrompt,
+            phase: "evaluate.comments",
+          });
+        } catch (error) {
+          if (isAgentUnavailableError(error)) {
+            throw error;
+          }
+          const reason = `Feedback evaluation failed: ${summarizeUnknownError(error)}`;
+          await persistEvaluation(markFailed(item, reason));
+          await queueLog(pr.id, "warn", reason, {
+            phase: "evaluate.comments",
+            metadata: { feedbackId: item.id, agent },
+          });
+          continue;
+        }
 
         const updated = applyEvaluationDecision(item, evaluation.needsFix, evaluation.reason);
-        evaluatedItems.set(item.id, updated);
+        await persistEvaluation(updated);
 
         if (evaluation.needsFix) {
           await queueLog(pr.id, "info", `Accepted feedback ${item.id}: ${evaluation.reason}`, {
@@ -4339,22 +4367,6 @@ export class PRBabysitter {
               metadata: { context: status.context, decision: "reject" },
             });
           }
-        }
-      }
-
-      if (evaluatedItems.size > 0) {
-        const updatedItems = pr.feedbackItems.map((item) => evaluatedItems.get(item.id) ?? item);
-
-        const counters = countDecisions(updatedItems);
-        const updatedPR = await this.storage.updatePR(pr.id, {
-          feedbackItems: updatedItems,
-          accepted: counters.accepted,
-          rejected: counters.rejected,
-          flagged: counters.flagged,
-        });
-
-        if (updatedPR) {
-          pr = updatedPR;
         }
       }
 

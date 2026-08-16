@@ -375,6 +375,126 @@ test("syncFeedbackForPR logs completion even when no new feedback items arrive",
   assert.equal(logs.at(-1)?.message, "GitHub sync complete: 1 feedback item (0 new)");
 });
 
+test("syncFeedbackForPR makes an already-resolved GitHub thread terminal", async () => {
+  const storage = new MemStorage();
+  const existingItem = makeFeedbackItem();
+  const pr = await storage.addPR({
+    number: 42,
+    title: "Example PR",
+    repo: "octo/example",
+    branch: "feature/example",
+    author: "octocat",
+    url: "https://github.com/octo/example/pull/42",
+    status: "watching",
+    feedbackItems: [existingItem],
+    accepted: 0,
+    rejected: 0,
+    flagged: 0,
+    testsPassed: null,
+    lintPassed: null,
+    lastChecked: null,
+  });
+  const babysitter = new PRBabysitter(storage, {
+    buildOctokit: async () => ({}) as never,
+    fetchFeedbackItemsForPR: async () => [{
+      ...existingItem,
+      threadResolved: true,
+      status: "resolved",
+      statusReason: "GitHub review thread is already resolved",
+    }],
+    fetchPullSummary: async () => makePullSummary(pr),
+    listFailingStatuses: async () => [],
+    checkCISettled: async () => true,
+    listOpenPullsForRepo: async () => [],
+    postFollowUpForFeedbackItem: async () => undefined,
+    resolveReviewThread: async () => undefined,
+    resolveGitHubAuthToken: async () => undefined,
+    addReactionToComment: async () => undefined,
+    postStatusReplyForFeedbackItem: async () => null,
+    updateStatusReply: async () => undefined,
+  });
+
+  const updated = await babysitter.syncFeedbackForPR(pr.id);
+
+  assert.equal(updated.feedbackItems[0]?.threadResolved, true);
+  assert.equal(updated.feedbackItems[0]?.status, "resolved");
+});
+
+test("babysitPR persists each feedback decision and isolates one evaluation failure", async () => {
+  const storage = new MemStorage();
+  await storage.updateConfig({ autoUpdateDocs: false });
+  const first = makeFeedbackItem({
+    id: "first",
+    sourceId: "1",
+    replyKind: "general_comment",
+    threadId: null,
+    threadResolved: null,
+    type: "general_comment",
+  });
+  const second = makeFeedbackItem({
+    id: "second",
+    sourceId: "2",
+    replyKind: "general_comment",
+    threadId: null,
+    threadResolved: null,
+    type: "general_comment",
+  });
+  const pr = await storage.addPR({
+    number: 42,
+    title: "Example PR",
+    repo: "octo/example",
+    branch: "feature/example",
+    author: "octocat",
+    url: "https://github.com/octo/example/pull/42",
+    status: "watching",
+    feedbackItems: [first, second],
+    accepted: 0,
+    rejected: 0,
+    flagged: 0,
+    testsPassed: null,
+    lintPassed: null,
+    lastChecked: null,
+  });
+  let evaluations = 0;
+  const babysitter = new PRBabysitter(
+    storage,
+    {
+      buildOctokit: async () => ({}) as never,
+      fetchFeedbackItemsForPR: async () => [first, second],
+      fetchPullSummary: async () => makePullSummary(pr),
+      listFailingStatuses: async () => [],
+      checkCISettled: async () => true,
+      listOpenPullsForRepo: async () => [],
+      postFollowUpForFeedbackItem: async () => undefined,
+      resolveReviewThread: async () => undefined,
+      resolveGitHubAuthToken: async () => undefined,
+      addReactionToComment: async () => undefined,
+      postPRComment: async () => undefined,
+      postStatusReplyForFeedbackItem: async () => null,
+      updateStatusReply: async () => undefined,
+    },
+    {
+      resolveAgent: async () => "codex",
+      ciPollIntervalMs: 0,
+      evaluateFixNecessityWithAgent: async () => {
+        evaluations += 1;
+        if (evaluations === 2) throw new Error("model returned non-JSON output");
+        return { needsFix: false, reason: "No change needed" };
+      },
+      applyFixesWithAgent: async () => ({ code: 0, stdout: "", stderr: "" }),
+      runCommand: makeGitRunCommand(),
+    },
+  );
+
+  await babysitter.babysitPR(pr.id, "codex");
+
+  const updated = await storage.getPR(pr.id);
+  assert.equal(evaluations, 2);
+  assert.equal(updated?.feedbackItems.find((item) => item.id === first.id)?.status, "rejected");
+  assert.equal(updated?.feedbackItems.find((item) => item.id === second.id)?.status, "failed");
+  assert.match(updated?.feedbackItems.find((item) => item.id === second.id)?.statusReason ?? "", /non-JSON/);
+});
+
 test("syncFeedbackForPR refreshes PR metadata from GitHub", async () => {
   const storage = new MemStorage();
   const existingItem = makeFeedbackItem();
