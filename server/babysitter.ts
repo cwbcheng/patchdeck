@@ -296,29 +296,37 @@ function countDecisions(items: FeedbackItem[]): {
 function mergeFeedbackItems(existing: FeedbackItem[], incoming: FeedbackItem[]): { merged: FeedbackItem[]; newCount: number } {
   const previousById = new Map(existing.map((item) => [item.id, item]));
   let newCount = 0;
+  const normalizeResolvedThread = (item: FeedbackItem) =>
+    item.replyKind === "review_thread"
+      && item.threadResolved === true
+      && item.decision === "accept"
+      && !isFeedbackClosedStatus(item.status)
+      ? markResolved(item)
+      : item;
 
   const merged = incoming.map((item) => {
     const previous = previousById.get(item.id);
     if (!previous) {
       newCount += 1;
-      return item;
+      return normalizeResolvedThread(item);
     }
 
     // Preserve triage decisions, action annotations, and lifecycle status across refreshes.
-    return {
+    const incomingIsTerminal = item.status !== "pending";
+    return normalizeResolvedThread({
       ...item,
-      decision: previous.decision,
-      decisionReason: previous.decisionReason,
+      decision: incomingIsTerminal ? item.decision ?? previous.decision : previous.decision,
+      decisionReason: incomingIsTerminal ? item.decisionReason ?? previous.decisionReason : previous.decisionReason,
       action: previous.action,
-      status: previous.status,
-      statusReason: previous.statusReason,
-    };
+      status: incomingIsTerminal ? item.status : previous.status,
+      statusReason: incomingIsTerminal ? item.statusReason : previous.statusReason,
+    });
   });
 
   // Keep historical items that are no longer returned by API to avoid losing manual triage context.
   for (const item of existing) {
     if (!merged.find((candidate) => candidate.id === item.id)) {
-      merged.push(item);
+      merged.push(normalizeResolvedThread(item));
     }
   }
 
@@ -1803,6 +1811,24 @@ export class PRBabysitter {
     reason: string,
   ): Promise<void> {
     if (!this.scheduleBackgroundJob || pr.watchEnabled === false || pr.status === "archived") {
+      return;
+    }
+
+    const hasAutomaticFeedbackWork = pr.feedbackItems.some(
+      (item) => item.status === "pending" || item.status === "queued" || item.status === "in_progress",
+    );
+    if (reason === "tracked feedback is not resolved" && !hasAutomaticFeedbackWork) {
+      await this.storage.updatePR(pr.id, {
+        workContract: markPRWorkMonitoringContract(pr.workContract, {
+          now: this.now(),
+          blocker: "review_feedback",
+          reason: "Unresolved feedback requires manual retry or triage.",
+          nextActionAt: null,
+        }),
+      });
+      await this.storage.addLog(pr.id, "warn", "PR monitoring paused because unresolved feedback requires manual retry or triage", {
+        phase: "watcher",
+      });
       return;
     }
 
@@ -4100,7 +4126,20 @@ export class PRBabysitter {
         phase: "evaluate.comments",
       });
 
-      const evaluatedItems = new Map<string, FeedbackItem>();
+      const persistEvaluation = async (evaluatedItem: FeedbackItem) => {
+        const updatedItems = pr.feedbackItems.map((item) => item.id === evaluatedItem.id ? evaluatedItem : item);
+        const counters = countDecisions(updatedItems);
+        const updatedPR = await this.storage.updatePR(pr.id, {
+          feedbackItems: updatedItems,
+          accepted: counters.accepted,
+          rejected: counters.rejected,
+          flagged: counters.flagged,
+        });
+        if (!updatedPR) {
+          throw new Error(`Failed to persist evaluation for feedback item ${evaluatedItem.id}`);
+        }
+        pr = updatedPR;
+      };
 
       for (const item of pendingComments) {
         await queueLog(pr.id, "info", `Inspecting feedback from ${item.author}`, {
@@ -4114,7 +4153,7 @@ export class PRBabysitter {
 
         if (isCodeFactoryComment(item.body)) {
           const reason = "PatchDeck-authored agent command comment; no code change required";
-          evaluatedItems.set(item.id, applyEvaluationDecision(item, false, reason));
+          await persistEvaluation(applyEvaluationDecision(item, false, reason));
           await queueLog(pr.id, "info", `Ignored self-authored agent command comment ${item.id}`, {
             phase: "evaluate.comments",
             metadata: {
@@ -4127,7 +4166,7 @@ export class PRBabysitter {
 
         if (looksLikeStatusReply(item.body)) {
           const reason = "PatchDeck status comment; no code change required";
-          evaluatedItems.set(item.id, applyEvaluationDecision(item, false, reason));
+          await persistEvaluation(applyEvaluationDecision(item, false, reason));
           await queueLog(pr.id, "info", `Ignored self-authored status comment ${item.id}`, {
             phase: "evaluate.comments",
             metadata: {
@@ -4140,7 +4179,7 @@ export class PRBabysitter {
 
         if (isAutomationAuditTrailFollowUp(item, pr.feedbackItems)) {
           const reason = "Automation audit trail follow-up; no code change required";
-          evaluatedItems.set(item.id, applyEvaluationDecision(item, false, reason));
+          await persistEvaluation(applyEvaluationDecision(item, false, reason));
           await queueLog(pr.id, "info", `Ignored audit-trail follow-up comment ${item.id}`, {
             phase: "evaluate.comments",
             metadata: {
@@ -4153,7 +4192,7 @@ export class PRBabysitter {
 
         if (isTrustedReviewer(item.author, config.trustedReviewers)) {
           const reason = `Auto-accepted: trusted reviewer @${item.author}`;
-          evaluatedItems.set(item.id, applyEvaluationDecision(item, true, reason));
+          await persistEvaluation(applyEvaluationDecision(item, true, reason));
           await queueLog(pr.id, "info", `Auto-accepted feedback ${item.id} from trusted reviewer @${item.author}`, {
             phase: "evaluate.comments",
             metadata: {
@@ -4184,14 +4223,28 @@ export class PRBabysitter {
           metadata: { feedbackId: item.id, agent, prompt: evalPrompt },
         });
 
-        const evaluation = await evaluateWithCurrentAgent({
-          cwd: process.cwd(),
-          prompt: evalPrompt,
-          phase: "evaluate.comments",
-        });
+        let evaluation;
+        try {
+          evaluation = await evaluateWithCurrentAgent({
+            cwd: process.cwd(),
+            prompt: evalPrompt,
+            phase: "evaluate.comments",
+          });
+        } catch (error) {
+          if (isAgentUnavailableError(error)) {
+            throw error;
+          }
+          const reason = `Feedback evaluation failed: ${summarizeUnknownError(error)}`;
+          await persistEvaluation(markFailed(item, reason));
+          await queueLog(pr.id, "warn", reason, {
+            phase: "evaluate.comments",
+            metadata: { feedbackId: item.id, agent },
+          });
+          continue;
+        }
 
         const updated = applyEvaluationDecision(item, evaluation.needsFix, evaluation.reason);
-        evaluatedItems.set(item.id, updated);
+        await persistEvaluation(updated);
 
         if (evaluation.needsFix) {
           await queueLog(pr.id, "info", `Accepted feedback ${item.id}: ${evaluation.reason}`, {
@@ -4310,6 +4363,14 @@ export class PRBabysitter {
           phase: "evaluate.status",
         });
         for (const status of statusTaskCandidates) {
+          if (isGenericStatusDescription(status.description) || /^Failed steps:/i.test(status.description.trim())) {
+            await queueLog(pr.id, "info", `Rejected failing status ${status.context}: no concrete failure diagnostic was available`, {
+              phase: "evaluate.status",
+              metadata: { context: status.context, decision: "reject" },
+            });
+            continue;
+          }
+
           const statusEvalPrompt = buildStatusEvaluationPrompt({
             pr,
             context: status.context,
@@ -4342,22 +4403,6 @@ export class PRBabysitter {
         }
       }
 
-      if (evaluatedItems.size > 0) {
-        const updatedItems = pr.feedbackItems.map((item) => evaluatedItems.get(item.id) ?? item);
-
-        const counters = countDecisions(updatedItems);
-        const updatedPR = await this.storage.updatePR(pr.id, {
-          feedbackItems: updatedItems,
-          accepted: counters.accepted,
-          rejected: counters.rejected,
-          flagged: counters.flagged,
-        });
-
-        if (updatedPR) {
-          pr = updatedPR;
-        }
-      }
-
       const commentTasks = pr.feedbackItems.filter(
         (item) => item.status === "queued" && item.decision === "accept",
       );
@@ -4377,7 +4422,12 @@ export class PRBabysitter {
           metadata: { baseRef: pullSummary.baseRef, mergeable: pullSummary.mergeable },
         });
       }
-      const shouldRunForcedReplay = Boolean(forcedFixPrompt && !skipForcedReplay);
+      const hasCurrentHeadDocsTask = getCurrentHeadDocsAssessment(pr, pullSummary.headSha)?.status === "needed";
+      const shouldRunForcedReplay = Boolean(
+        forcedFixPrompt
+        && !skipForcedReplay
+        && (effectiveCommentTasks.length > 0 || statusTasks.length > 0 || hasCurrentHeadDocsTask),
+      );
       const disableAgentExecution = Boolean(forcedFixPrompt && skipForcedReplay);
       const hasCommentOrStatusAgentWork = !disableAgentExecution && (effectiveCommentTasks.length > 0 || statusTasks.length > 0 || shouldRunForcedReplay);
       const currentHeadDocsAssessment = getCurrentHeadDocsAssessment(pr, pullSummary.headSha);

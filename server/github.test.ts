@@ -1620,6 +1620,8 @@ test("fetchFeedbackItemsForPR paginates review thread comments beyond the first 
   assert.equal(items[0]?.sourceId, "101");
   assert.equal(items[0]?.threadId, "THREAD_node_999");
   assert.equal(items[0]?.threadResolved, true);
+  assert.equal(items[0]?.status, "resolved");
+  assert.equal(items[0]?.statusReason, "GitHub review thread is already resolved");
   assert.deepEqual(graphqlCalls.map(({ threadId, cursor }) => ({
     threadId,
     cursor,
@@ -1635,6 +1637,56 @@ test("fetchFeedbackItemsForPR paginates review thread comments beyond the first 
   ]);
   assert.match(graphqlCalls[0]?.query || "", /CodeFactoryReviewThreads/);
   assert.match(graphqlCalls[1]?.query || "", /CodeFactoryReviewThreadComments/);
+});
+
+test("fetchFeedbackItemsForPR rejects Baloo orchestration comments at ingest", async () => {
+  const listReviewComments = Symbol("listReviewComments");
+  const listReviews = Symbol("listReviews");
+  const listIssueComments = Symbol("listIssueComments");
+  const octokit = {
+    paginate: async (method: symbol) => {
+      if (method === listReviewComments) return [];
+      if (method === listReviews) {
+        return [{
+          id: 301,
+          node_id: "PRR_baloo",
+          body: "## 🐻 Baloo 审查摘要\n\n🟠 **2** 高",
+          submitted_at: "2026-08-16T05:00:00Z",
+          html_url: "https://github.com/octo/example/pull/1#pullrequestreview-301",
+          user: { login: "review-bot", type: "Bot" },
+        }];
+      }
+      if (method === listIssueComments) {
+        return [{
+          id: 302,
+          node_id: "IC_baloo",
+          body: "@baloo review",
+          created_at: "2026-08-16T05:01:00Z",
+          html_url: "https://github.com/octo/example/pull/1#issuecomment-302",
+          user: { login: "octocat", type: "User" },
+        }];
+      }
+      throw new Error("Unexpected paginate call");
+    },
+    graphql: async () => ({
+      repository: { pullRequest: { reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } },
+    }),
+    pulls: { listReviewComments, listReviews },
+    issues: { listComments: listIssueComments },
+  };
+
+  const items = await fetchFeedbackItemsForPR(
+    octokit as never,
+    { owner: "octo", repo: "example", number: 1 },
+    config,
+  );
+
+  assert.equal(items.length, 2);
+  for (const item of items) {
+    assert.equal(item.decision, "reject");
+    assert.equal(item.status, "rejected");
+    assert.equal(item.statusReason, "Baloo review orchestration comment");
+  }
 });
 
 test("postFollowUpForFeedbackItem replies to review threads and resolveReviewThread resolves them", async () => {

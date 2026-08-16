@@ -2576,7 +2576,6 @@ export function createAppRuntime(dependencies: AppRuntimeDependencies = {}): App
       const pr = assertFound(await storage.getPR(id), "PR not found");
       const attemptedAt = new Date().toISOString();
       await storage.updatePR(pr.id, {
-        status: "processing",
         lastChecked: attemptedAt,
         lastSyncAttemptedAt: attemptedAt,
         lastSyncError: null,

@@ -375,6 +375,126 @@ test("syncFeedbackForPR logs completion even when no new feedback items arrive",
   assert.equal(logs.at(-1)?.message, "GitHub sync complete: 1 feedback item (0 new)");
 });
 
+test("syncFeedbackForPR makes an already-resolved GitHub thread terminal", async () => {
+  const storage = new MemStorage();
+  const existingItem = makeFeedbackItem();
+  const pr = await storage.addPR({
+    number: 42,
+    title: "Example PR",
+    repo: "octo/example",
+    branch: "feature/example",
+    author: "octocat",
+    url: "https://github.com/octo/example/pull/42",
+    status: "watching",
+    feedbackItems: [existingItem],
+    accepted: 0,
+    rejected: 0,
+    flagged: 0,
+    testsPassed: null,
+    lintPassed: null,
+    lastChecked: null,
+  });
+  const babysitter = new PRBabysitter(storage, {
+    buildOctokit: async () => ({}) as never,
+    fetchFeedbackItemsForPR: async () => [{
+      ...existingItem,
+      threadResolved: true,
+      status: "resolved",
+      statusReason: "GitHub review thread is already resolved",
+    }],
+    fetchPullSummary: async () => makePullSummary(pr),
+    listFailingStatuses: async () => [],
+    checkCISettled: async () => true,
+    listOpenPullsForRepo: async () => [],
+    postFollowUpForFeedbackItem: async () => undefined,
+    resolveReviewThread: async () => undefined,
+    resolveGitHubAuthToken: async () => undefined,
+    addReactionToComment: async () => undefined,
+    postStatusReplyForFeedbackItem: async () => null,
+    updateStatusReply: async () => undefined,
+  });
+
+  const updated = await babysitter.syncFeedbackForPR(pr.id);
+
+  assert.equal(updated.feedbackItems[0]?.threadResolved, true);
+  assert.equal(updated.feedbackItems[0]?.status, "resolved");
+});
+
+test("babysitPR persists each feedback decision and isolates one evaluation failure", async () => {
+  const storage = new MemStorage();
+  await storage.updateConfig({ autoUpdateDocs: false });
+  const first = makeFeedbackItem({
+    id: "first",
+    sourceId: "1",
+    replyKind: "general_comment",
+    threadId: null,
+    threadResolved: null,
+    type: "general_comment",
+  });
+  const second = makeFeedbackItem({
+    id: "second",
+    sourceId: "2",
+    replyKind: "general_comment",
+    threadId: null,
+    threadResolved: null,
+    type: "general_comment",
+  });
+  const pr = await storage.addPR({
+    number: 42,
+    title: "Example PR",
+    repo: "octo/example",
+    branch: "feature/example",
+    author: "octocat",
+    url: "https://github.com/octo/example/pull/42",
+    status: "watching",
+    feedbackItems: [first, second],
+    accepted: 0,
+    rejected: 0,
+    flagged: 0,
+    testsPassed: null,
+    lintPassed: null,
+    lastChecked: null,
+  });
+  let evaluations = 0;
+  const babysitter = new PRBabysitter(
+    storage,
+    {
+      buildOctokit: async () => ({}) as never,
+      fetchFeedbackItemsForPR: async () => [first, second],
+      fetchPullSummary: async () => makePullSummary(pr),
+      listFailingStatuses: async () => [],
+      checkCISettled: async () => true,
+      listOpenPullsForRepo: async () => [],
+      postFollowUpForFeedbackItem: async () => undefined,
+      resolveReviewThread: async () => undefined,
+      resolveGitHubAuthToken: async () => undefined,
+      addReactionToComment: async () => undefined,
+      postPRComment: async () => undefined,
+      postStatusReplyForFeedbackItem: async () => null,
+      updateStatusReply: async () => undefined,
+    },
+    {
+      resolveAgent: async () => "codex",
+      ciPollIntervalMs: 0,
+      evaluateFixNecessityWithAgent: async () => {
+        evaluations += 1;
+        if (evaluations === 2) throw new Error("model returned non-JSON output");
+        return { needsFix: false, reason: "No change needed" };
+      },
+      applyFixesWithAgent: async () => ({ code: 0, stdout: "", stderr: "" }),
+      runCommand: makeGitRunCommand(),
+    },
+  );
+
+  await babysitter.babysitPR(pr.id, "codex");
+
+  const updated = await storage.getPR(pr.id);
+  assert.equal(evaluations, 2);
+  assert.equal(updated?.feedbackItems.find((item) => item.id === first.id)?.status, "rejected");
+  assert.equal(updated?.feedbackItems.find((item) => item.id === second.id)?.status, "failed");
+  assert.match(updated?.feedbackItems.find((item) => item.id === second.id)?.statusReason ?? "", /non-JSON/);
+});
+
 test("syncFeedbackForPR refreshes PR metadata from GitHub", async () => {
   const storage = new MemStorage();
   const existingItem = makeFeedbackItem();
@@ -5678,7 +5798,7 @@ test("babysitPR retries accepted in-progress feedback items that still need GitH
   assert.ok(logs.some((log) => log.phase === "run" && log.message.includes("awaiting GitHub follow-up")));
 });
 
-test("resumeInterruptedRuns replays the persisted prompt when the PR head has not moved", async () => {
+test("resumeInterruptedRuns skips a persisted prompt when its review thread is resolved", async () => {
   const storage = new MemStorage();
   const worktreeRoot = await mkdtemp(path.join(os.tmpdir(), "codefactory-home-"));
   process.env.CODEFACTORY_HOME = worktreeRoot;
@@ -5719,39 +5839,14 @@ test("resumeInterruptedRuns replays the persisted prompt when the PR head has no
     updatedAt: "2026-03-18T10:01:00.000Z",
   });
 
-  let capturedPrompt = "";
-  let feedbackFetchCount = 0;
+  let applyCalled = false;
   const pullSummary = makePullSummary(pr, { headSha: "abc123" });
-  const followUp = makeFeedbackItem({
-    id: "gh-review-comment-2",
-    author: "code-factory",
-    body: `已在提交 \`def456\` 中处理。\n\n${existingItem.auditToken}`,
-    bodyHtml: `<p>Addressed in commit <code>def456</code>.</p><p>${existingItem.auditToken}</p>`,
-    sourceId: "2",
-    sourceNodeId: "PRRC_kwDO_followup",
-    sourceUrl: "https://github.com/alex-morgan-o/lolodex/pull/106#discussion_r2",
-    threadId: existingItem.threadId,
-    threadResolved: true,
-    createdAt: new Date().toISOString(),
-    auditToken: "codefactory-feedback:gh-review-comment-2",
-    decision: null,
-    decisionReason: null,
-    action: null,
-    status: "pending",
-    statusReason: null,
-  });
 
   const babysitter = new PRBabysitter(
     storage,
     {
       buildOctokit: async () => ({}) as never,
-      fetchFeedbackItemsForPR: async () => {
-        feedbackFetchCount += 1;
-        if (feedbackFetchCount === 1) {
-          return [existingItem];
-        }
-        return [{ ...existingItem, threadResolved: true }, followUp];
-      },
+      fetchFeedbackItemsForPR: async () => [{ ...existingItem, threadResolved: true }],
       fetchPullSummary: async () => pullSummary,
       listFailingStatuses: async () => [],
     checkCISettled: async () => true,
@@ -5768,8 +5863,8 @@ test("resumeInterruptedRuns replays the persisted prompt when the PR head has no
       resolveAgent: async () => "codex",
       ciPollIntervalMs: 0,
       evaluateFixNecessityWithAgent: async () => ({ needsFix: false, reason: "No new evaluation needed" }),
-      applyFixesWithAgent: async ({ prompt }) => {
-        capturedPrompt = prompt;
+      applyFixesWithAgent: async () => {
+        applyCalled = true;
         return { code: 0, stdout: "", stderr: "" };
       },
       runCommand: makeGitRunCommand({ localHeadSha: "def456", remoteHeadSha: "def456" }),
@@ -5779,7 +5874,9 @@ test("resumeInterruptedRuns replays the persisted prompt when the PR head has no
   await babysitter.resumeInterruptedRuns();
 
   const run = await storage.getAgentRun("run-replay-1");
-  assert.equal(capturedPrompt, "REPLAY EXACT PROMPT");
+  const updated = await storage.getPR(pr.id);
+  assert.equal(applyCalled, false);
+  assert.equal(updated?.feedbackItems.find((item) => item.id === existingItem.id)?.status, "resolved");
   assert.equal(run?.status, "completed");
   assert.equal(run?.phase, "run.completed");
 
@@ -8287,7 +8384,7 @@ test("babysitPR falls back to status-task fixes after CI healing escalates", asy
           makeCheckSnapshot({
             prId,
             sha: headSha,
-            description: "Failed steps: Run unit tests",
+            description: "Unit tests failed: expected 2, received 3",
           }),
         ],
         listFailingStatuses: async (_octokit: unknown, _repo: unknown, sha: string) => (
@@ -8336,12 +8433,75 @@ test("babysitPR falls back to status-task fixes after CI healing escalates", asy
   assert.equal(updatedSession?.state, "escalated");
   assert.equal(updatedPr?.testsPassed, true);
   assert.equal(evaluatedPrompts.length, 1);
-  assert.match(evaluatedPrompts[0] ?? "", /Failed steps: Run unit tests/);
+  assert.match(evaluatedPrompts[0] ?? "", /Unit tests failed: expected 2, received 3/);
   assert.equal(appliedPrompts.length, 1);
   assert.match(appliedPrompts[0] ?? "", /Approved status-check tasks/);
-  assert.match(appliedPrompts[0] ?? "", /build: Failed steps: Run unit tests/);
+  assert.match(appliedPrompts[0] ?? "", /build: Unit tests failed: expected 2, received 3/);
   assert.ok(logs.some((log) => log.phase === "evaluate.status" && log.message.includes("Evaluating 1 failing status check")));
   assert.ok(!logs.some((log) => log.phase === "evaluate.status" && log.message.includes("Skipping legacy status-task evaluation")));
+});
+
+test("babysitPR does not launch an agent from a failed GitHub Actions step name alone", async () => {
+  const storage = new MemStorage();
+  await storage.updateConfig({ autoUpdateDocs: false });
+  const pr = await storage.addPR({
+    number: 501,
+    title: "Generic workflow failure",
+    repo: "alex-morgan-o/lolodex",
+    branch: "feature/generic-workflow-failure",
+    author: "octocat",
+    url: "https://github.com/alex-morgan-o/lolodex/pull/501",
+    status: "watching",
+    feedbackItems: [],
+    accepted: 0,
+    rejected: 0,
+    flagged: 0,
+    testsPassed: false,
+    lintPassed: null,
+    lastChecked: null,
+  });
+  let evaluated = false;
+  let applied = false;
+  const babysitter = new PRBabysitter(
+    storage,
+    {
+      ...makeWatcherGitHubService(),
+      fetchPullSummary: async () => makePullSummary(pr),
+      fetchCheckSnapshotsForRef: async (_octokit: unknown, _repo: unknown, prId: string, headSha: string) => [
+        makeCheckSnapshot({
+          prId,
+          sha: headSha,
+          description: "Failed steps: Run local PR validation harness",
+        }),
+      ],
+      listFailingStatuses: async () => [{
+        context: "Restore, Build, Test",
+        description: "Check run failure",
+        targetUrl: "https://github.com/octo/example/actions/runs/1",
+      }],
+    },
+    {
+      resolveAgent: async () => "codex",
+      evaluateFixNecessityWithAgent: async () => {
+        evaluated = true;
+        return { needsFix: true, reason: "should not be evaluated" };
+      },
+      applyFixesWithAgent: async () => {
+        applied = true;
+        return { code: 0, stdout: "", stderr: "" };
+      },
+      runCommand: async () => {
+        throw new Error("generic workflow metadata should not need a worktree");
+      },
+    },
+  );
+
+  await babysitter.babysitPR(pr.id, "codex");
+
+  assert.equal(evaluated, false);
+  assert.equal(applied, false);
+  const logs = await storage.getLogs(pr.id);
+  assert.ok(logs.some((log) => log.phase === "evaluate.status" && log.message.includes("no concrete failure diagnostic")));
 });
 
 test("babysitPR clears stale failed test state when current checks pass", async () => {
@@ -8417,6 +8577,59 @@ test("babysitPR clears stale failed test state when current checks pass", async 
   assert.deepEqual(scheduledJobs, []);
   assert.ok(logs.some((log) => log.message.includes("Checked PR #51; no necessary fixes identified")));
   assert.ok(!logs.some((log) => log.message.includes("queued follow-up monitoring")));
+});
+
+test("babysitPR does not monitor-loop when failed feedback requires manual retry", async () => {
+  const storage = new MemStorage();
+  await storage.updateConfig({ autoUpdateDocs: false });
+  const pr = await storage.addPR({
+    number: 52,
+    title: "Failed feedback",
+    repo: "alex-morgan-o/lolodex",
+    branch: "feature/failed-feedback",
+    author: "octocat",
+    url: "https://github.com/alex-morgan-o/lolodex/pull/52",
+    status: "watching",
+    feedbackItems: [makeFeedbackItem({ status: "failed", decision: "accept" })],
+    accepted: 1,
+    rejected: 0,
+    flagged: 0,
+    testsPassed: true,
+    lintPassed: null,
+    mergeableState: "clean",
+    lastChecked: null,
+  });
+  const backgroundJobQueue = new BackgroundJobQueue(storage);
+  const babysitter = new PRBabysitter(
+    storage,
+    {
+      ...makeWatcherGitHubService(),
+      fetchPullSummary: async () => makePullSummary(pr, {
+        headSha: "failed-feedback-head",
+        branch: pr.branch,
+        mergeableState: "clean",
+      }),
+    },
+    {
+      resolveAgent: async () => "codex",
+      evaluateFixNecessityWithAgent: async () => ({ needsFix: false, reason: "unused" }),
+      applyFixesWithAgent: async () => ({ code: 0, stdout: "", stderr: "" }),
+      runCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    },
+    undefined,
+    async (...args) => backgroundJobQueue.enqueue(...args),
+  );
+
+  await babysitter.babysitPR(pr.id, "codex");
+
+  const jobs = await storage.listBackgroundJobs({ kind: "babysit_pr", status: "queued" });
+  const updated = await storage.getPR(pr.id);
+  const logs = await storage.getLogs(pr.id);
+  assert.equal(jobs.length, 0);
+  assert.equal(updated?.workContract.phase, "monitoring");
+  assert.equal(updated?.workContract.blocker, "review_feedback");
+  assert.equal(updated?.workContract.nextActionAt, null);
+  assert.ok(logs.some((log) => log.message.includes("requires manual retry")));
 });
 
 test("babysitPR reruns cancelled GitHub Actions checks and queues monitoring", async () => {
