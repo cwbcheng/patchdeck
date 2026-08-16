@@ -8516,6 +8516,59 @@ test("babysitPR clears stale failed test state when current checks pass", async 
   assert.ok(!logs.some((log) => log.message.includes("queued follow-up monitoring")));
 });
 
+test("babysitPR does not monitor-loop when failed feedback requires manual retry", async () => {
+  const storage = new MemStorage();
+  await storage.updateConfig({ autoUpdateDocs: false });
+  const pr = await storage.addPR({
+    number: 52,
+    title: "Failed feedback",
+    repo: "alex-morgan-o/lolodex",
+    branch: "feature/failed-feedback",
+    author: "octocat",
+    url: "https://github.com/alex-morgan-o/lolodex/pull/52",
+    status: "watching",
+    feedbackItems: [makeFeedbackItem({ status: "failed", decision: "accept" })],
+    accepted: 1,
+    rejected: 0,
+    flagged: 0,
+    testsPassed: true,
+    lintPassed: null,
+    mergeableState: "clean",
+    lastChecked: null,
+  });
+  const backgroundJobQueue = new BackgroundJobQueue(storage);
+  const babysitter = new PRBabysitter(
+    storage,
+    {
+      ...makeWatcherGitHubService(),
+      fetchPullSummary: async () => makePullSummary(pr, {
+        headSha: "failed-feedback-head",
+        branch: pr.branch,
+        mergeableState: "clean",
+      }),
+    },
+    {
+      resolveAgent: async () => "codex",
+      evaluateFixNecessityWithAgent: async () => ({ needsFix: false, reason: "unused" }),
+      applyFixesWithAgent: async () => ({ code: 0, stdout: "", stderr: "" }),
+      runCommand: async () => ({ code: 0, stdout: "", stderr: "" }),
+    },
+    undefined,
+    async (...args) => backgroundJobQueue.enqueue(...args),
+  );
+
+  await babysitter.babysitPR(pr.id, "codex");
+
+  const jobs = await storage.listBackgroundJobs({ kind: "babysit_pr", status: "queued" });
+  const updated = await storage.getPR(pr.id);
+  const logs = await storage.getLogs(pr.id);
+  assert.equal(jobs.length, 0);
+  assert.equal(updated?.workContract.phase, "monitoring");
+  assert.equal(updated?.workContract.blocker, "review_feedback");
+  assert.equal(updated?.workContract.nextActionAt, null);
+  assert.ok(logs.some((log) => log.message.includes("requires manual retry")));
+});
+
 test("babysitPR reruns cancelled GitHub Actions checks and queues monitoring", async () => {
   const storage = new MemStorage();
   await storage.updateConfig({ autoUpdateDocs: false });

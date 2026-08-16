@@ -1814,6 +1814,24 @@ export class PRBabysitter {
       return;
     }
 
+    const hasAutomaticFeedbackWork = pr.feedbackItems.some(
+      (item) => item.status === "pending" || item.status === "queued" || item.status === "in_progress",
+    );
+    if (reason === "tracked feedback is not resolved" && !hasAutomaticFeedbackWork) {
+      await this.storage.updatePR(pr.id, {
+        workContract: markPRWorkMonitoringContract(pr.workContract, {
+          now: this.now(),
+          blocker: "review_feedback",
+          reason: "Unresolved feedback requires manual retry or triage.",
+          nextActionAt: null,
+        }),
+      });
+      await this.storage.addLog(pr.id, "warn", "PR monitoring paused because unresolved feedback requires manual retry or triage", {
+        phase: "watcher",
+      });
+      return;
+    }
+
     const queuedFollowUps = await this.storage.listBackgroundJobs({
       kind: "babysit_pr",
       targetId: pr.id,
