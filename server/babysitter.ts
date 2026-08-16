@@ -4363,6 +4363,14 @@ export class PRBabysitter {
           phase: "evaluate.status",
         });
         for (const status of statusTaskCandidates) {
+          if (isGenericStatusDescription(status.description) || /^Failed steps:/i.test(status.description.trim())) {
+            await queueLog(pr.id, "info", `Rejected failing status ${status.context}: no concrete failure diagnostic was available`, {
+              phase: "evaluate.status",
+              metadata: { context: status.context, decision: "reject" },
+            });
+            continue;
+          }
+
           const statusEvalPrompt = buildStatusEvaluationPrompt({
             pr,
             context: status.context,

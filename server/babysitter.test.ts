@@ -8384,7 +8384,7 @@ test("babysitPR falls back to status-task fixes after CI healing escalates", asy
           makeCheckSnapshot({
             prId,
             sha: headSha,
-            description: "Failed steps: Run unit tests",
+            description: "Unit tests failed: expected 2, received 3",
           }),
         ],
         listFailingStatuses: async (_octokit: unknown, _repo: unknown, sha: string) => (
@@ -8433,12 +8433,75 @@ test("babysitPR falls back to status-task fixes after CI healing escalates", asy
   assert.equal(updatedSession?.state, "escalated");
   assert.equal(updatedPr?.testsPassed, true);
   assert.equal(evaluatedPrompts.length, 1);
-  assert.match(evaluatedPrompts[0] ?? "", /Failed steps: Run unit tests/);
+  assert.match(evaluatedPrompts[0] ?? "", /Unit tests failed: expected 2, received 3/);
   assert.equal(appliedPrompts.length, 1);
   assert.match(appliedPrompts[0] ?? "", /Approved status-check tasks/);
-  assert.match(appliedPrompts[0] ?? "", /build: Failed steps: Run unit tests/);
+  assert.match(appliedPrompts[0] ?? "", /build: Unit tests failed: expected 2, received 3/);
   assert.ok(logs.some((log) => log.phase === "evaluate.status" && log.message.includes("Evaluating 1 failing status check")));
   assert.ok(!logs.some((log) => log.phase === "evaluate.status" && log.message.includes("Skipping legacy status-task evaluation")));
+});
+
+test("babysitPR does not launch an agent from a failed GitHub Actions step name alone", async () => {
+  const storage = new MemStorage();
+  await storage.updateConfig({ autoUpdateDocs: false });
+  const pr = await storage.addPR({
+    number: 501,
+    title: "Generic workflow failure",
+    repo: "alex-morgan-o/lolodex",
+    branch: "feature/generic-workflow-failure",
+    author: "octocat",
+    url: "https://github.com/alex-morgan-o/lolodex/pull/501",
+    status: "watching",
+    feedbackItems: [],
+    accepted: 0,
+    rejected: 0,
+    flagged: 0,
+    testsPassed: false,
+    lintPassed: null,
+    lastChecked: null,
+  });
+  let evaluated = false;
+  let applied = false;
+  const babysitter = new PRBabysitter(
+    storage,
+    {
+      ...makeWatcherGitHubService(),
+      fetchPullSummary: async () => makePullSummary(pr),
+      fetchCheckSnapshotsForRef: async (_octokit: unknown, _repo: unknown, prId: string, headSha: string) => [
+        makeCheckSnapshot({
+          prId,
+          sha: headSha,
+          description: "Failed steps: Run local PR validation harness",
+        }),
+      ],
+      listFailingStatuses: async () => [{
+        context: "Restore, Build, Test",
+        description: "Check run failure",
+        targetUrl: "https://github.com/octo/example/actions/runs/1",
+      }],
+    },
+    {
+      resolveAgent: async () => "codex",
+      evaluateFixNecessityWithAgent: async () => {
+        evaluated = true;
+        return { needsFix: true, reason: "should not be evaluated" };
+      },
+      applyFixesWithAgent: async () => {
+        applied = true;
+        return { code: 0, stdout: "", stderr: "" };
+      },
+      runCommand: async () => {
+        throw new Error("generic workflow metadata should not need a worktree");
+      },
+    },
+  );
+
+  await babysitter.babysitPR(pr.id, "codex");
+
+  assert.equal(evaluated, false);
+  assert.equal(applied, false);
+  const logs = await storage.getLogs(pr.id);
+  assert.ok(logs.some((log) => log.phase === "evaluate.status" && log.message.includes("no concrete failure diagnostic")));
 });
 
 test("babysitPR clears stale failed test state when current checks pass", async () => {
