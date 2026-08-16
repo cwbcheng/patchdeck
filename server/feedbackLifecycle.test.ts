@@ -231,8 +231,15 @@ test("markWarning preserves other fields", () => {
   assert.equal(result.statusReason, "Partial failure");
 });
 
-test("markRetry sets status to queued with retry reason", () => {
-  const item = makeItem({ status: "failed", statusReason: "Agent timed out" });
+test("markRetry returns unevaluated feedback to pending", () => {
+  const item = makeItem({ decision: null, status: "failed", statusReason: "Evaluation timed out" });
+  const result = markRetry(item);
+  assert.equal(result.status, "pending");
+  assert.equal(result.statusReason, "Queued for retry");
+});
+
+test("markRetry returns accepted feedback to queued", () => {
+  const item = makeItem({ decision: "accept", status: "failed", statusReason: "Agent timed out" });
   const result = markRetry(item);
   assert.equal(result.status, "queued");
   assert.equal(result.statusReason, "Queued for retry");

@@ -98,7 +98,7 @@ export function markWarning(item: FeedbackItem, reason: string): FeedbackItem {
 export function markRetry(item: FeedbackItem): FeedbackItem {
   return {
     ...item,
-    status: "queued",
+    status: item.decision === "accept" ? "queued" : "pending",
     statusReason: "Queued for retry",
   };
 }
