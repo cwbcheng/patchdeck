@@ -1639,7 +1639,7 @@ test("fetchFeedbackItemsForPR paginates review thread comments beyond the first 
   assert.match(graphqlCalls[1]?.query || "", /CodeFactoryReviewThreadComments/);
 });
 
-test("fetchFeedbackItemsForPR rejects Baloo orchestration comments at ingest", async () => {
+test("fetchFeedbackItemsForPR keeps Baloo review findings actionable while rejecting orchestration comments", async () => {
   const listReviewComments = Symbol("listReviewComments");
   const listReviews = Symbol("listReviews");
   const listIssueComments = Symbol("listIssueComments");
@@ -1682,11 +1682,13 @@ test("fetchFeedbackItemsForPR rejects Baloo orchestration comments at ingest", a
   );
 
   assert.equal(items.length, 2);
-  for (const item of items) {
-    assert.equal(item.decision, "reject");
-    assert.equal(item.status, "rejected");
-    assert.equal(item.statusReason, "Baloo review orchestration comment");
-  }
+  assert.equal(items[0]?.replyKind, "review");
+  assert.equal(items[0]?.decision, null);
+  assert.equal(items[0]?.status, "pending");
+  assert.equal(items[1]?.replyKind, "general_comment");
+  assert.equal(items[1]?.decision, "reject");
+  assert.equal(items[1]?.status, "rejected");
+  assert.equal(items[1]?.statusReason, "Baloo review orchestration comment");
 });
 
 test("postFollowUpForFeedbackItem replies to review threads and resolveReviewThread resolves them", async () => {
