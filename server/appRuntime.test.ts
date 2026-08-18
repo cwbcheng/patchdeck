@@ -260,6 +260,25 @@ test("runtime setWatchEnabled updates the PR and emits a change event", async ()
   }
 });
 
+test("runtime fetchPRFeedback preserves the PR status after a successful sync", async () => {
+  const storage = new MemStorage();
+  const pr = await seedPR(storage);
+  const runtime = createAppRuntime({
+    storage,
+    startBackgroundServices: false,
+    startWatcher: false,
+    babysitter: {
+      syncFeedbackForPR: async (prId: string) => {
+        return (await storage.getPR(prId))!;
+      },
+    } as never,
+  });
+
+  const synced = await runtime.fetchPRFeedback(pr.id);
+
+  assert.equal(synced.status, "watching");
+});
+
 test("runtime setDrainMode logs enable and disable transitions", async () => {
   const storage = new MemStorage();
   const runtime = createAppRuntime({

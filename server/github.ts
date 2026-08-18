@@ -475,6 +475,7 @@ const APP_COMMENT_FOOTER_PATTERN = /Posted by \[[^\]]+\]\(https:\/\/github\.com\
 const AGENT_COMMAND_COMMENT_MARKER = "<!-- codefactory-agent-command -->";
 const AUDIT_TRAIL_COMMENT_PATTERN = /<!--\s*codefactory-feedback:[^>]+-->/i;
 export const APP_STATUS_COMMENT_PATTERN = /\*\*(?:Accepted|Agent running|Agent failed|Agent completed|In progress|Needs attention|Verifying|Resolved|已接受|进行中|需要关注|验证中|已解决)\*\*\s*(?:[—-]|$)/i;
+const BALOO_ORCHESTRATION_PATTERN = /^\s*@baloo\s+review\s*$|🐻\s*Baloo\s*(?:正在审查|审查完成)|由于有新的提交推送[^\n]*Baloo[^\n]*审查/im;
 
 function classifyNonActionableAppFeedback(body: string): string | null {
   if (body.includes(AGENT_COMMAND_COMMENT_MARKER)) {
@@ -493,10 +494,22 @@ function classifyNonActionableAppFeedback(body: string): string | null {
     return "PatchDeck status comment";
   }
 
+  if (BALOO_ORCHESTRATION_PATTERN.test(body)) {
+    return "Baloo review orchestration comment";
+  }
+
   return null;
 }
 
 function applyIngestLifecycleDefaults(item: FeedbackItem): FeedbackItem {
+  if (item.replyKind === "review_thread" && item.threadResolved === true) {
+    return {
+      ...item,
+      status: "resolved",
+      statusReason: "GitHub review thread is already resolved",
+    };
+  }
+
   const appReason = classifyNonActionableAppFeedback(item.body);
   if (!appReason) {
     return item;
