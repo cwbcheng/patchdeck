@@ -974,20 +974,20 @@ function needsGitHubFollowUp(item: FeedbackItem, feedbackItems: FeedbackItem[]):
   const isAcceptedWork = item.decision === "accept"
     && (item.status === "queued" || item.status === "in_progress");
 
-  // Rejected review-thread items still need a closing reply (why it was
-  // rejected) plus conversation resolution, matching the agent prompt:
+  // Rejected review items still need a closing reply explaining why. Inline
+  // threads are also resolved, matching the agent prompt:
   // "For rejected feedback: reply ... with what was done, or why it was
   // rejected. Resolve the GitHub conversation after replying."
   // PatchDeck's own status/audit-trail replies are excluded: they were
   // rejected as "not new work", not as reviewer feedback, so they must not
   // trigger another reply (that would loop on our own comments).
   const rejectedInternalReply = item.decision === "reject"
-    && /PatchDeck (agent command|audit trail|status) comment|Automation audit trail follow-up/i.test(item.statusReason ?? "");
-  const isRejectedReviewThread = item.decision === "reject"
-    && item.replyKind === "review_thread"
+    && /PatchDeck (agent command|audit trail|status) comment|Automation audit trail follow-up|Baloo review orchestration comment/i.test(item.statusReason ?? "");
+  const isRejectedReview = item.decision === "reject"
+    && (item.replyKind === "review" || item.replyKind === "review_thread")
     && !rejectedInternalReply;
 
-  if (!isAcceptedWork && !isRejectedReviewThread) {
+  if (!isAcceptedWork && !isRejectedReview) {
     return false;
   }
 
@@ -5435,7 +5435,7 @@ export class PRBabysitter {
         await updateItemStatus(
           item.id,
           item.decision === "reject"
-            ? "**已拒绝** — 已回复评论线程并解决会话。"
+            ? "**已拒绝** — 已在 GitHub 上回复并说明原因。"
             : STATUS_MESSAGES.resolved(headShaForFollowUp),
         );
       }
@@ -5473,8 +5473,8 @@ export class PRBabysitter {
           if (!resolvedIds.has(item.id)) {
             return item;
           }
-          // Rejected review threads keep their rejection decision; only the
-          // conversation resolution flag is advanced.
+          // Rejected reviews keep their rejection decision; inline review
+          // threads additionally advance the conversation resolution flag.
           return item.decision === "reject"
             ? markReviewConversationResolved(item)
             : markResolved(item);

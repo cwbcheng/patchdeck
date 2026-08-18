@@ -4878,6 +4878,78 @@ test("babysitPR replies to and resolves rejected review threads", async () => {
   delete process.env.CODEFACTORY_HOME;
 });
 
+test("babysitPR posts an audit reply for a rejected top-level review", async () => {
+  const storage = new MemStorage();
+  await storage.updateConfig({ autoUpdateDocs: false });
+  const rejectedItem = makeFeedbackItem({
+    id: "gh-review-rejected",
+    replyKind: "review",
+    type: "review",
+    threadId: null,
+    status: "rejected",
+    decision: "reject",
+    decisionReason: "The suggestion is outside this PR's scope.",
+    statusReason: "The suggestion is outside this PR's scope.",
+  });
+  const pr = await storage.addPR({
+    number: 106,
+    title: "Verbose PR",
+    repo: "alex-morgan-o/lolodex",
+    branch: "feature/verbose",
+    author: "octocat",
+    url: "https://github.com/alex-morgan-o/lolodex/pull/106",
+    status: "watching",
+    feedbackItems: [rejectedItem],
+    accepted: 0,
+    rejected: 1,
+    flagged: 0,
+    testsPassed: null,
+    lintPassed: null,
+    lastChecked: null,
+  });
+
+  let postedBody = "";
+  const auditReply = makeFeedbackItem({
+    id: "gh-issue-comment-rejected-audit",
+    replyKind: "general_comment",
+    type: "general_comment",
+    body: `Rejection recorded.\n\n<!-- ${rejectedItem.auditToken} -->`,
+    status: "rejected",
+    decision: "reject",
+    statusReason: "PatchDeck audit trail comment",
+  });
+  const babysitter = new PRBabysitter(
+    storage,
+    makeWatcherGitHubService({
+      fetchFeedbackItemsForPR: async () => postedBody
+        ? [rejectedItem, { ...auditReply, createdAt: new Date().toISOString() }]
+        : [rejectedItem],
+      fetchPullSummary: async () => makePullSummary(pr),
+      listFailingStatuses: async () => [],
+      postFollowUpForFeedbackItem: async (_octokit, _parsed, item, body, options) => {
+        assert.equal(item.id, rejectedItem.id);
+        assert.equal(options?.resolve, false);
+        postedBody = body;
+      },
+    }),
+    {
+      resolveAgent: async () => "codex",
+      ciPollIntervalMs: 0,
+      evaluateFixNecessityWithAgent: async () => {
+        throw new Error("already-rejected feedback should not be evaluated again");
+      },
+      applyFixesWithAgent: async () => ({ code: 0, stdout: "", stderr: "" }),
+      runCommand: makeGitRunCommand(),
+    },
+  );
+
+  await babysitter.babysitPR(pr.id, "codex");
+
+  assert.match(postedBody, /已拒绝|原因/);
+  assert.match(postedBody, new RegExp(rejectedItem.auditToken));
+  assert.equal((await storage.listAgentRuns({ prId: pr.id }))[0]?.status, "completed");
+});
+
 test("babysitPR skips run when no items are pending or queued", async () => {
   const storage = new MemStorage();
   await storage.updateConfig({ autoUpdateDocs: false });
