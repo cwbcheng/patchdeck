@@ -5,7 +5,7 @@ import path from "path";
 import { spawn } from "child_process";
 
 export type CodingAgent = "codex" | "claude";
-export type CodexReasoningEffort = "default" | "low" | "medium" | "high" | "xhigh";
+export type CodexReasoningEffort = "default" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ClaudeEffort = "default" | "low" | "medium" | "high" | "xhigh" | "max";
 export type AgentRuntimeSettings = {
   codexModel?: string | null;

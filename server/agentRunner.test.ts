@@ -288,12 +288,12 @@ test("buildAgentCommandArgs applies model and thinking flags for each agent", ()
       ["exec", "--sandbox", "read-only", "Prompt"],
       {
         codexModel: "gpt-5.5",
-        codexReasoningEffort: "high",
+        codexReasoningEffort: "max",
         claudeModel: "opus",
         claudeEffort: "xhigh",
       },
     ),
-    ["exec", "--model", "gpt-5.5", "-c", "model_reasoning_effort=\"high\"", "--sandbox", "read-only", "Prompt"],
+    ["exec", "--model", "gpt-5.5", "-c", "model_reasoning_effort=\"max\"", "--sandbox", "read-only", "Prompt"],
   );
 
   assert.deepEqual(
