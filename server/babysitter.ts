@@ -3606,6 +3606,7 @@ export class PRBabysitter {
             prompt,
             env: agentEnv,
             timeoutMs: CODE_OWNER_FALLBACK_TIMEOUT_MS,
+            maxCommandExecutions: config.maxTurns,
             onStdoutChunk: stdoutLogger.onChunk,
             onStderrChunk: stderrLogger.onChunk,
           });
