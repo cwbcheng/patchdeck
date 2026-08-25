@@ -25,6 +25,8 @@ export type CommandResult = {
   code: number;
   signal?: NodeJS.Signals | null;
   timedOut?: boolean;
+  budgetExceeded?: boolean;
+  commandExecutions?: number;
 };
 
 export type AgentHealthResult =
@@ -285,25 +287,77 @@ export async function applyFixesWithAgent(params: {
   settings?: AgentRuntimeSettings;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  maxCommandExecutions?: number;
   onStdoutChunk?: (chunk: string) => void;
   onStderrChunk?: (chunk: string) => void;
 }): Promise<CommandResult> {
-  const { agent, cwd, prompt, settings, env, timeoutMs = 1800000, onStdoutChunk, onStderrChunk } = params;
+  const { agent, cwd, prompt, settings, env, timeoutMs = 1800000, maxCommandExecutions, onStdoutChunk, onStderrChunk } = params;
 
   if (agent === "codex") {
+    const commandBudget = maxCommandExecutions === undefined
+      ? null
+      : Math.max(1, Math.floor(maxCommandExecutions));
+    let jsonBuffer = "";
+    let commandExecutions = 0;
+    let turnCompleted = false;
+    const agentMessages: string[] = [];
+    const consumeJson = (chunk: string) => {
+      jsonBuffer += chunk;
+      const lines = jsonBuffer.split(/\r?\n/);
+      jsonBuffer = lines.pop() ?? "";
+      for (const line of lines) {
+        try {
+          const event = JSON.parse(line) as {
+            type?: string;
+            item?: { type?: string; text?: string };
+          };
+          if (event.type === "item.completed" && event.item?.type === "command_execution") {
+            commandExecutions += 1;
+          } else if (event.type === "item.completed" && event.item?.type === "agent_message" && event.item.text) {
+            agentMessages.push(event.item.text);
+          } else if (event.type === "turn.completed") {
+            turnCompleted = true;
+          }
+        } catch {
+          // Codex --json is line-delimited; ignore non-event output defensively.
+        }
+      }
+      return commandBudget !== null && commandExecutions >= commandBudget && !turnCompleted;
+    };
     const result = await runAgentCommand(
       "codex",
       buildAgentCommandArgs("codex", [
         "exec",
+        ...(commandBudget === null ? [] : ["--json"]),
         "--skip-git-repo-check",
         "--sandbox",
         "workspace-write",
         prompt,
       ], settings),
-      { cwd, env, timeoutMs, onStdoutChunk, onStderrChunk },
+      {
+        cwd,
+        env,
+        timeoutMs,
+        onStdoutChunk,
+        onStderrChunk,
+        stopOnStdoutChunk: commandBudget === null ? undefined : consumeJson,
+      },
     );
 
-    return result;
+    if (commandBudget === null) {
+      return result;
+    }
+    consumeJson("\n");
+    const budgetExceeded = result.code === 125 && commandExecutions >= commandBudget;
+    return {
+      ...result,
+      stdout: agentMessages.length > 0 ? `${agentMessages.join("\n")}\n` : budgetExceeded ? "" : result.stdout,
+      stderr: budgetExceeded
+        ? [result.stderr, `Codex command budget exhausted after ${commandExecutions} execution(s)`].filter(Boolean).join("\n")
+        : result.stderr,
+      budgetExceeded,
+      commandExecutions,
+    };
   }
 
   return runAgentCommand(
@@ -493,6 +547,7 @@ export async function runCommand(
     env?: NodeJS.ProcessEnv;
     onStdoutChunk?: (chunk: string) => void;
     onStderrChunk?: (chunk: string) => void;
+    stopOnStdoutChunk?: (chunk: string) => boolean;
   },
 ): Promise<CommandResult> {
   const timeoutMs = options?.timeoutMs ?? 120000;
@@ -508,6 +563,7 @@ export async function runCommand(
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let stopped = false;
     let killTimer: NodeJS.Timeout | null = null;
 
     const clearTimers = () => {
@@ -530,6 +586,14 @@ export async function runCommand(
       const text = chunk.toString("utf8");
       stdout += text;
       options?.onStdoutChunk?.(text);
+      if (!timedOut && !stopped && options?.stopOnStdoutChunk?.(text)) {
+        stopped = true;
+        clearTimeout(timer);
+        child.kill("SIGTERM");
+        killTimer = setTimeout(() => {
+          child.kill("SIGKILL");
+        }, killTimeoutMs);
+      }
     });
 
     child.stderr.on("data", (chunk: Buffer) => {
@@ -550,7 +614,7 @@ export async function runCommand(
       resolve({
         stdout,
         stderr: stderrParts.filter(Boolean).join("\n"),
-        code: timedOut ? 124 : (code ?? 1),
+        code: timedOut ? 124 : stopped ? 125 : (code ?? 1),
         signal,
         timedOut,
       });
