@@ -4150,6 +4150,94 @@ test("babysitPR marks the run as error when app-owned GitHub follow-up fails", a
   delete process.env.CODEFACTORY_HOME;
 });
 
+test("babysitPR limits feedback batches and requeues them when the codex command budget is exhausted", async () => {
+  const storage = new MemStorage();
+  await storage.updateConfig({ autoUpdateDocs: false, maxChangesPerRun: 2, maxTurns: 40 });
+  const feedbackItems = [1, 2, 3].map((number) => makeFeedbackItem({
+    id: `gh-review-comment-${number}`,
+    sourceId: String(number),
+    auditToken: `codefactory-feedback:gh-review-comment-${number}`,
+    body: `Feedback ${number}`,
+    decision: "accept",
+    decisionReason: "Needs a change",
+    action: `Fix feedback ${number}`,
+    status: "queued",
+  }));
+  const pr = await storage.addPR({
+    number: 106,
+    title: "Bounded feedback batch",
+    repo: "alex-morgan-o/lolodex",
+    branch: "feature/verbose",
+    author: "octocat",
+    url: "https://github.com/alex-morgan-o/lolodex/pull/106",
+    status: "watching",
+    feedbackItems,
+    accepted: 3,
+    rejected: 0,
+    flagged: 0,
+    testsPassed: null,
+    lintPassed: null,
+    lastChecked: null,
+  });
+  const worktreeRoot = await mkdtemp(path.join(os.tmpdir(), "codefactory-home-"));
+  process.env.CODEFACTORY_HOME = worktreeRoot;
+  let capturedPrompt = "";
+  let capturedBudget = 0;
+  let followUpCount = 0;
+
+  try {
+    const babysitter = new PRBabysitter(
+      storage,
+      {
+        buildOctokit: async () => ({}) as never,
+        fetchFeedbackItemsForPR: async () => feedbackItems,
+        fetchPullSummary: async () => makePullSummary(pr),
+        listFailingStatuses: async () => [],
+        checkCISettled: async () => true,
+        listOpenPullsForRepo: async () => [],
+        postFollowUpForFeedbackItem: async () => { followUpCount += 1; },
+        postPRComment: async () => undefined,
+        resolveReviewThread: async () => undefined,
+        resolveGitHubAuthToken: async () => "test-token",
+        addReactionToComment: async () => undefined,
+        postStatusReplyForFeedbackItem: async () => null,
+        updateStatusReply: async () => undefined,
+      },
+      {
+        resolveAgent: async () => "codex",
+        evaluateFixNecessityWithAgent: async () => ({ needsFix: true, reason: "Needs a change" }),
+        applyFixesWithAgent: async ({ prompt, maxCommandExecutions }) => {
+          capturedPrompt = prompt;
+          capturedBudget = maxCommandExecutions ?? 0;
+          return {
+            code: 125,
+            stdout: "",
+            stderr: "Codex command budget exhausted after 40 execution(s)",
+            budgetExceeded: true,
+            commandExecutions: 40,
+          };
+        },
+        runCommand: makeGitRunCommand(),
+      },
+    );
+
+    await babysitter.babysitPR(pr.id, "codex");
+
+    const updated = await storage.getPR(pr.id);
+    const logs = await storage.getLogs(pr.id);
+    assert.match(capturedPrompt, /Feedback 1/);
+    assert.match(capturedPrompt, /Feedback 2/);
+    assert.doesNotMatch(capturedPrompt, /Feedback 3/);
+    assert.equal(capturedBudget, 40);
+    assert.equal(followUpCount, 0);
+    assert.equal(updated?.status, "watching");
+    assert.deepEqual(updated?.feedbackItems.map((item) => item.status), ["queued", "queued", "queued"]);
+    assert.ok(logs.some((log) => log.phase === "agent.budget"));
+  } finally {
+    delete process.env.CODEFACTORY_HOME;
+  }
+});
+
 test("babysitPR treats audit-trail replies as non-actionable follow-up comments", async () => {
   const storage = new MemStorage();
   await storage.updateConfig({ autoUpdateDocs: false });

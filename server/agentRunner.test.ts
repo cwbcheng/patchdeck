@@ -281,6 +281,82 @@ test("applyFixesWithAgent runs codex without deprecated full-auto flag", async (
   }
 });
 
+test("applyFixesWithAgent stops codex at the command budget and preserves agent messages", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "fake-codex-budget-bin-"));
+  const fakeCodexPath = path.join(tempRoot, "codex");
+  const originalPath = process.env.PATH;
+
+  try {
+    await writeFile(
+      fakeCodexPath,
+      [
+        "#!/bin/sh",
+        "trap 'exit 0' TERM",
+        "echo '{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}'",
+        "echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"working\"}}'",
+        "echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"status\":\"completed\"}}'",
+        "while :; do sleep 1; done",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await chmod(fakeCodexPath, 0o755);
+    process.env.PATH = [tempRoot, originalPath].filter(Boolean).join(path.delimiter);
+
+    const result = await applyFixesWithAgent({
+      agent: "codex",
+      cwd: process.cwd(),
+      prompt: "Fix the issue.",
+      maxCommandExecutions: 1,
+    });
+
+    assert.equal(result.code, 125);
+    assert.equal(result.budgetExceeded, true);
+    assert.equal(result.commandExecutions, 1);
+    assert.equal(result.stdout, "working\n");
+    assert.match(result.stderr, /command budget exhausted after 1 execution/i);
+  } finally {
+    process.env.PATH = originalPath;
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("applyFixesWithAgent extracts codex JSON agent messages on success", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "fake-codex-json-bin-"));
+  const fakeCodexPath = path.join(tempRoot, "codex");
+  const originalPath = process.env.PATH;
+
+  try {
+    await writeFile(
+      fakeCodexPath,
+      [
+        "#!/bin/sh",
+        "echo '{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}'",
+        "printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"FEEDBACK_SUMMARY_START token\\nFixed it.\\nFEEDBACK_SUMMARY_END\"}}'",
+        "echo '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}'",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await chmod(fakeCodexPath, 0o755);
+    process.env.PATH = [tempRoot, originalPath].filter(Boolean).join(path.delimiter);
+
+    const result = await applyFixesWithAgent({
+      agent: "codex",
+      cwd: process.cwd(),
+      prompt: "Fix the issue.",
+      maxCommandExecutions: 5,
+    });
+
+    assert.equal(result.code, 0);
+    assert.equal(result.budgetExceeded, false);
+    assert.equal(result.stdout, "FEEDBACK_SUMMARY_START token\nFixed it.\nFEEDBACK_SUMMARY_END\n");
+  } finally {
+    process.env.PATH = originalPath;
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test("buildAgentCommandArgs applies model and thinking flags for each agent", () => {
   assert.deepEqual(
     buildAgentCommandArgs(
