@@ -6431,6 +6431,7 @@ test("runQueuedBabysitPR launches code-owner fallback after the default run fail
     cwd?: string;
     prompt: string;
     timeoutMs?: number;
+    maxCommandExecutions?: number;
   }> = [];
 
   try {
@@ -6451,8 +6452,8 @@ test("runQueuedBabysitPR launches code-owner fallback after the default run fail
           needsFix: true,
           reason: "Build failure needs a code change",
         }),
-        applyFixesWithAgent: async ({ agent, cwd, prompt, timeoutMs }) => {
-          applyCalls.push({ agent, cwd, prompt, timeoutMs });
+        applyFixesWithAgent: async ({ agent, cwd, prompt, timeoutMs, maxCommandExecutions }) => {
+          applyCalls.push({ agent, cwd, prompt, timeoutMs, maxCommandExecutions });
           if (applyCalls.length === 1) {
             return { code: 1, stdout: "", stderr: "default run failed" };
           }
@@ -6488,6 +6489,7 @@ test("runQueuedBabysitPR launches code-owner fallback after the default run fail
   assert.ok(applyCalls[1]?.cwd?.startsWith(path.join(worktreeRoot, "worktrees")));
   assert.match(applyCalls[1]?.cwd ?? "", /code-owner-fallback$/);
   assert.equal(applyCalls[1]?.timeoutMs, 30 * 60 * 1000);
+  assert.equal(applyCalls[1]?.maxCommandExecutions, 15);
   assert.equal(updated?.status, "watching");
   assert.equal(run?.status, "completed");
   assert.equal(run?.phase, "code-owner-fallback.completed");
