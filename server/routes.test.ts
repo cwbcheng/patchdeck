@@ -219,6 +219,23 @@ test("PATCH /api/config accepts legacy single githubToken updates", async () => 
   }
 });
 
+test("PATCH /api/config accepts Codex max reasoning effort", async () => {
+  const harness = await createHarness();
+
+  try {
+    const response = await fetch(`${harness.baseUrl}/api/config`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ codexReasoningEffort: "max" }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal((await harness.storage.getConfig()).codexReasoningEffort, "max");
+  } finally {
+    await harness.close();
+  }
+});
+
 test("GET /api/github-rate-limit reports the current reset time", async () => {
   const resetAt = new Date(Date.now() + 600_000);
   markRateLimited(resetAt);

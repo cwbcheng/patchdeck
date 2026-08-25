@@ -693,7 +693,7 @@ export const deploymentHealingSessionSchema = z.object({
 export type DeploymentHealingSession = z.infer<typeof deploymentHealingSessionSchema>;
 
 export const codingAgentSchema = z.enum(["codex", "claude"]);
-export const codexReasoningEffortSchema = z.enum(["default", "low", "medium", "high", "xhigh"]);
+export const codexReasoningEffortSchema = z.enum(["default", "low", "medium", "high", "xhigh", "max"]);
 export const claudeEffortSchema = z.enum(["default", "low", "medium", "high", "xhigh", "max"]);
 
 export const configSchema = z.object({
