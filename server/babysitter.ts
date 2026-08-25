@@ -3578,6 +3578,7 @@ export class PRBabysitter {
             prompt,
             env: agentEnv,
             timeoutMs: CODE_OWNER_FALLBACK_TIMEOUT_MS,
+            maxCommandExecutions: config.maxTurns,
             onStdoutChunk: stdoutLogger.onChunk,
             onStderrChunk: stderrLogger.onChunk,
           });
@@ -4366,8 +4367,14 @@ export class PRBabysitter {
             (item) => (item.status === "queued" || item.status === "in_progress") && item.decision === "accept",
           )
         : [];
-      const effectiveCommentTasks = replayCommentTasks.length > 0 ? replayCommentTasks : commentTasks;
-      followUpTasks = collectGitHubFollowUpTasks(pr);
+      const availableCommentTasks = replayCommentTasks.length > 0 ? replayCommentTasks : commentTasks;
+      const effectiveCommentTasks = forcedFixPrompt
+        ? availableCommentTasks
+        : availableCommentTasks.slice(0, Math.max(1, Math.floor(config.maxChangesPerRun)));
+      const effectiveCommentTaskIds = new Set(effectiveCommentTasks.map((item) => item.id));
+      followUpTasks = collectGitHubFollowUpTasks(pr).filter(
+        (item) => item.decision !== "accept" || item.status === "in_progress" || effectiveCommentTaskIds.has(item.id),
+      );
       const prHasConflicts = pullSummary.mergeable === false;
       const hasConflicts = prHasConflicts && config.autoResolveMergeConflicts;
 
@@ -5019,6 +5026,7 @@ export class PRBabysitter {
               cwd: worktreePath,
               prompt: fixPrompt,
               env: agentEnv,
+              maxCommandExecutions: config.maxTurns,
               onStdoutChunk: agentStdout.onChunk,
               onStderrChunk: agentStderr.onChunk,
               phase: "agent",
@@ -5029,6 +5037,40 @@ export class PRBabysitter {
             });
             await agentStdout.flush();
             await agentStderr.flush();
+
+            if (applyResult.budgetExceeded) {
+              const retryIds = new Set(effectiveCommentTasks.map((item) => item.id));
+              const retryItems = pr.feedbackItems.map((item) =>
+                retryIds.has(item.id) ? markRetry(item) : item,
+              );
+              const retryCounters = countDecisions(retryItems);
+              const retryPr = await this.storage.updatePR(pr.id, {
+                feedbackItems: retryItems,
+                accepted: retryCounters.accepted,
+                rejected: retryCounters.rejected,
+                flagged: retryCounters.flagged,
+                status: "watching",
+                lastChecked: this.now().toISOString(),
+              });
+              await Promise.all(effectiveCommentTasks.map((task) => updateItemStatus(task.id, STATUS_MESSAGES.accepted)));
+              await queueLog(pr.id, "warn", `Codex command budget exhausted after ${applyResult.commandExecutions ?? config.maxTurns} execution(s); queued the batch for continuation`, {
+                phase: "agent.budget",
+                metadata: {
+                  commandExecutions: applyResult.commandExecutions ?? null,
+                  maxCommandExecutions: config.maxTurns,
+                  queuedFeedbackItems: effectiveCommentTasks.length,
+                },
+              });
+              await updateRunRecord({
+                status: "completed",
+                phase: "run.budget-yielded",
+                lastError: null,
+              });
+              if (retryPr) {
+                await this.schedulePRMonitorFollowUp(retryPr, preferredAgent, "Codex command budget yielded for continuation");
+              }
+              return;
+            }
 
             if (applyResult.code !== 0) {
               const failureReason = formatConciseFailureReason(applyResult.stderr || applyResult.stdout);
